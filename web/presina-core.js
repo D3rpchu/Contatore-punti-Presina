@@ -2,7 +2,7 @@
  * Presina core: regole del gioco + stanza host/client.
  * Nessuna dipendenza e nessun codice di rete: gira in Node (test) e in un browser/WebView.
  *
- * Parte 1 - Motore: createGame / reduce / derive / standings / exportText / importText
+ * Parte 1 - Motore: createGame / createGameFromTotals / reduce / derive / standings / exportText / importText
  * Parte 2 - Room (lato host) e Client (lato telefono): scambiano solo messaggi JSON,
  *           il trasporto (Bluetooth, ecc.) deve solo consegnarli.
  */
@@ -45,6 +45,19 @@
 
   const sum = (arr) => arr.reduce((s, x) => s + (x === null ? 0 : x), 0);
   const clone = (x) => JSON.parse(JSON.stringify(x));
+  const mod = (a, n) => ((a % n) + n) % n;
+
+  // Chi dichiara per primo nel round corrente: di base ruota di uno a ogni round;
+  // `shift` serve a scegliere il mazziere a mano (es. dopo aver caricato una partita).
+  function startIndex(s) {
+    return mod(s.roundIndex + (s.shift || 0), s.players.length);
+  }
+
+  // shift da usare perche' al round `roundIndex` il mazziere sia il giocatore `dealerIdx`
+  // (il mazziere dichiara per ultimo, cioe' e' quello prima di chi inizia).
+  function shiftFor(roundIndex, dealerIdx, n) {
+    return mod(dealerIdx + 1 - roundIndex, n);
+  }
 
   // players: array di nomi oppure di {id, name}, nell'ordine di gioco.
   function createGame(players, { deck = DECK_CARDS } = {}) {
@@ -59,7 +72,8 @@
       roundIndex: 0,
       // dealer -> betting -> play -> taken -> review -> (dealer ... | finished)
       phase: 'dealer',
-      betTurn: 0, // posizione nell'ordine di dichiarazione
+      shift: 0, // vedi startIndex
+      base: null, // se la partita e' ripresa da punteggi gia' fatti: { rounds, scores:{idGiocatore: punti} }
       players: players.map((p, i) => {
         const obj = typeof p === 'string' ? { name: p } : p;
         return {
@@ -76,16 +90,40 @@
     };
   }
 
+  /*
+   * Partita ripresa "da fuori": si sa solo l'ultimo round giocato (0 = nessuno) e il totale di ogni giocatore.
+   * players: [{id?, name, score}] nell'ordine di gioco. Lo storico parte da qui.
+   */
+  function createGameFromTotals(players, lastRound, { deck = DECK_CARDS } = {}) {
+    const g = createGame(players, { deck });
+    if (!Number.isInteger(lastRound) || lastRound < 0 || lastRound > g.rounds.length) throw new Error('round-non-valido');
+    g.players.forEach((p, i) => {
+      const sc = typeof players[i] === 'string' ? 0 : players[i].score === undefined ? 0 : players[i].score;
+      if (!Number.isInteger(sc)) throw new Error('punteggio-non-valido');
+      p.score = sc;
+    });
+    g.roundIndex = lastRound;
+    g.phase = lastRound >= g.rounds.length ? 'finished' : 'dealer';
+    if (lastRound > 0 || g.players.some((p) => p.score !== 0)) {
+      g.base = { rounds: lastRound, scores: Object.fromEntries(g.players.map((p) => [p.id, p.score])) };
+    }
+    return g;
+  }
+
   // Valori calcolati utili alla schermata (non fanno parte dello stato).
   function derive(s) {
     const n = s.players.length;
     const rd = s.rounds[s.roundIndex];
     if (!rd) return { finished: true };
-    const start = s.roundIndex % n; // chi dichiara per primo
+    const start = startIndex(s); // chi dichiara per primo
     const order = Array.from({ length: n }, (_, k) => (start + k) % n);
+    const dealer = order[n - 1]; // il mazziere dichiara per ultimo
     const sumBets = sum(s.bets);
-    let forbiddenBet = null; // valore vietato all'ultimo che dichiara
-    if (s.phase === 'betting' && s.betTurn === n - 1) {
+    // Chi non ha ancora scelto (il mazziere escluso: sceglie per ultimo, quando tutti gli altri hanno scelto)
+    const pending = order.filter((i) => i !== dealer && s.bets[i] === null);
+    const dealerReady = pending.length === 0;
+    let forbiddenBet = null; // valore vietato al mazziere
+    if (s.phase === 'betting' && dealerReady && s.bets[dealer] === null) {
       const f = rd.handSize - sumBets;
       if (f >= 0 && f <= rd.handSize) forbiddenBet = f;
     }
@@ -94,8 +132,9 @@
       handSize: rd.handSize,
       multiplier: rd.multiplier,
       order,
-      dealer: order[n - 1], // il mazziere dichiara per ultimo
-      currentBettor: s.phase === 'betting' ? order[s.betTurn] : null,
+      dealer,
+      pending, // indici dei giocatori (non mazziere) che devono ancora puntare
+      dealerReady,
       sumBets,
       sumTaken: sum(s.taken),
       balance: sumBets - rd.handSize, // il numero grande della schermata "Giocate"
@@ -119,12 +158,16 @@
 
   /*
    * reduce(state, action, actor) -> { ok:true, state } | { ok:false, error }
-   * actor: 'host' (puo' fare tutto) oppure l'id di un giocatore (puo' agire solo per se').
-   * Lo stato in ingresso non viene modificato.
+   * actor: 'host' (puo' fare tutto), l'id di un giocatore oppure un elenco di id (un telefono con piu'
+   * giocatori): ognuno puo' agire solo per i propri. Lo stato in ingresso non viene modificato.
+   *
+   * Azioni: startRound, bet{player,value}, undoBet, endPlay, setTaken{player,value}, applyRound,
+   *         undoRound, setDealer{player}, setOrder{order:[id...]}
    */
   function reduce(prev, action, actor) {
     const fail = (error) => ({ ok: false, error });
     const isHost = actor === 'host';
+    const mine = Array.isArray(actor) ? actor : [actor];
     if (!action || typeof action.type !== 'string') return fail('azione-non-valida');
     if (prev.phase === 'finished' && action.type !== 'undoRound') return fail('partita-finita');
 
@@ -132,7 +175,7 @@
     const n = s.players.length;
     const d = derive(s);
     const idxOf = (id) => s.players.findIndex((p) => p.id === id);
-    const mayAct = (idx) => isHost || (idx >= 0 && s.players[idx].id === actor);
+    const mayAct = (idx) => isHost || (idx >= 0 && mine.includes(s.players[idx].id));
     const validValue = (v) => Number.isInteger(v) && v >= 0 && v <= d.handSize;
     const done = () => {
       s.version++;
@@ -144,33 +187,33 @@
         if (s.phase !== 'dealer') return fail('fase-sbagliata');
         if (!mayAct(d.dealer)) return fail('non-consentito');
         s.phase = 'betting';
-        s.betTurn = 0;
         return done();
       }
 
+      // Puntate: ognuno sceglie la sua quando vuole, in qualsiasi ordine, e puo' cambiarla finche' il round non
+      // avanza. Il mazziere sceglie per ultimo (e non puo' far tornare la somma al numero di carte).
+      // Si passa a "Giocate" solo quando hanno scelto tutti.
       case 'bet': {
         if (s.phase !== 'betting') return fail('fase-sbagliata');
         const idx = idxOf(action.player);
         if (idx < 0) return fail('giocatore-sconosciuto');
-        if (idx !== d.currentBettor) return fail('non-e-il-tuo-turno');
         if (!mayAct(idx)) return fail('non-consentito');
         if (!validValue(action.value)) return fail('valore-non-valido');
-        if (action.value === d.forbiddenBet) return fail('valore-vietato');
+        if (idx === d.dealer) {
+          if (!d.dealerReady) return fail('aspetta-gli-altri');
+          if (action.value === d.forbiddenBet) return fail('valore-vietato');
+        }
         s.bets[idx] = action.value;
-        s.betTurn++;
-        if (s.betTurn === n) s.phase = 'play';
+        if (s.bets.every((x) => x !== null)) s.phase = 'play';
         return done();
       }
 
-      // "Indietro" durante le dichiarazioni (anche dalla schermata "Giocate")
+      // "Indietro" dalla schermata "Giocate": toglie la puntata del mazziere, gli altri possono ripensarci.
+      // Puo' farlo l'host o chiunque sia seduto al tavolo (se qualcuno ha sbagliato numero, non deve cercare il mazziere).
       case 'undoBet': {
-        if (s.phase !== 'betting' && s.phase !== 'play') return fail('fase-sbagliata');
-        if (s.phase === 'betting' && s.betTurn === 0) return fail('niente-da-annullare');
-        const turn = s.phase === 'play' ? n - 1 : s.betTurn - 1;
-        const idx = d.order[turn];
-        if (!mayAct(idx)) return fail('non-consentito');
-        s.bets[idx] = null;
-        s.betTurn = turn;
+        if (s.phase !== 'play') return fail('fase-sbagliata');
+        if (!isHost && !mine.some((id) => idxOf(id) >= 0)) return fail('non-consentito');
+        s.bets[d.dealer] = null;
         s.phase = 'betting';
         return done();
       }
@@ -210,12 +253,12 @@
         s.roundIndex++;
         s.bets = Array(n).fill(null);
         s.taken = Array(n).fill(null);
-        s.betTurn = 0;
         s.phase = s.roundIndex >= s.rounds.length ? 'finished' : 'dealer';
         return done();
       }
 
       // "Annulla ultimo round": toglie l'ultimo round applicato e riparte dal mazziere.
+      // Non si puo' tornare prima del punto da cui la partita e' stata ripresa.
       case 'undoRound': {
         if (!isHost) return fail('solo-host');
         if (!s.history.length) return fail('niente-da-annullare');
@@ -229,8 +272,37 @@
         s.roundIndex = h.round - 1;
         s.bets = Array(n).fill(null);
         s.taken = Array(n).fill(null);
-        s.betTurn = 0;
         s.phase = 'dealer';
+        return done();
+      }
+
+      // Scelta del mazziere a mano (solo tra un round e l'altro). Poi la rotazione riparte da lui.
+      case 'setDealer': {
+        if (!isHost) return fail('solo-host');
+        if (s.phase !== 'dealer') return fail('fase-sbagliata');
+        const idx = idxOf(action.player);
+        if (idx < 0) return fail('giocatore-sconosciuto');
+        s.shift = shiftFor(s.roundIndex, idx, n);
+        return done();
+      }
+
+      // Nuovo ordine dei giocatori (solo tra un round e l'altro). I punti restano agli stessi giocatori;
+      // il mazziere resta lo stesso giocatore (si puo' cambiare con setDealer).
+      case 'setOrder': {
+        if (!isHost) return fail('solo-host');
+        if (s.phase !== 'dealer') return fail('fase-sbagliata');
+        const ids = action.order;
+        if (!Array.isArray(ids) || ids.length !== n || new Set(ids).size !== n || ids.some((id) => idxOf(id) < 0)) {
+          return fail('ordine-non-valido');
+        }
+        const dealerId = s.players[d.dealer].id;
+        const byId = Object.fromEntries(s.players.map((p) => [p.id, p]));
+        s.players = ids.map((id) => byId[id]);
+        s.history.forEach((h) => {
+          const byPlayer = Object.fromEntries(h.changes.map((c) => [c.playerId, c]));
+          h.changes = ids.map((id) => byPlayer[id]);
+        });
+        s.shift = shiftFor(s.roundIndex, idxOf(dealerId), n);
         return done();
       }
 
@@ -239,12 +311,19 @@
     }
   }
 
-  // Stesso formato .txt dell'html a un telefono: "n, round, nomi..." poi una riga di variazioni per round.
+  /*
+   * Salvataggio .txt (stesso formato dell'html a un telefono): "n, round, nomi..." poi una riga di variazioni
+   * per ogni round FINITO. Il round in corso non e' mai incluso: si riparte sempre dall'ultimo round finito.
+   * Se la partita era stata ripresa da punteggi gia' fatti, c'e' in piu' una riga "@base, rounds, punti..."
+   * con il punto di partenza (i file vecchi, senza questa riga, si leggono come prima).
+   */
   function exportText(s) {
     const round = s.roundIndex + 1;
     const names = s.players.map((p) => p.name.replace(/,/g, ' '));
-    const rows = s.history.map((h) => h.changes.map((c) => c.delta).join(', '));
-    return [`${names.length}, ${round}, ${names.join(', ')}`, ...rows].join('\n') + '\n';
+    const lines = [`${names.length}, ${round}, ${names.join(', ')}`];
+    if (s.base) lines.push(['@base', s.base.rounds, ...s.players.map((p) => s.base.scores[p.id])].join(', '));
+    s.history.forEach((h) => lines.push(h.changes.map((c) => c.delta).join(', ')));
+    return lines.join('\n') + '\n';
   }
 
   // Ritorna { names, round, state }. Con round 0 e' solo una lista giocatori (state = null).
@@ -259,7 +338,20 @@
     }
     const names = head.slice(2);
     if (names.length !== n) throw new Error('Numero giocatori non valido');
-    const rows = lines.slice(1).map((line) =>
+
+    let base = null;
+    let from = 1;
+    if (lines[1] && lines[1].startsWith('@base')) {
+      const parts = lines[1].split(',').map((x) => x.trim());
+      const rounds = Number(parts[1]);
+      const scores = parts.slice(2).map(Number);
+      if (!Number.isInteger(rounds) || rounds < 0 || scores.length !== n || scores.some((x) => !Number.isInteger(x))) {
+        throw new Error('Punto di partenza non valido');
+      }
+      base = { rounds, scores };
+      from = 2;
+    }
+    const rows = lines.slice(from).map((line) =>
       line.split(',').map((x) => {
         const v = Number(x.trim());
         if (!Number.isFinite(v)) throw new Error('Punteggio non valido');
@@ -267,21 +359,26 @@
       })
     );
     if (rows.some((r) => r.length !== n)) throw new Error('Numero punteggi non valido');
-    if (rows.length !== Math.max(0, round - 1)) throw new Error('Numero round non valido');
+    const baseRounds = base ? base.rounds : 0;
+    if (rows.length !== Math.max(0, round - 1 - baseRounds)) throw new Error('Numero round non valido');
     const rounds = roundsFor(n, deck);
     if (round > rounds.length + 1) throw new Error('Round oltre la fine della partita');
     if (round === 0) return { names, round, state: null };
 
     const s = createGame(names, { deck });
+    if (base) {
+      s.players.forEach((p, i) => (p.score = base.scores[i]));
+      s.base = { rounds: base.rounds, scores: Object.fromEntries(s.players.map((p) => [p.id, p.score])) };
+    }
     rows.forEach((row, j) => {
-      const rd = rounds[j];
+      const rd = rounds[baseRounds + j];
       const changes = s.players.map((p, i) => {
         p.score += row[i];
         if (row[i] > 0) p.wins++;
         else if (row[i] < 0) p.losses++;
         return { playerId: p.id, bet: null, taken: null, delta: row[i], score: p.score };
       });
-      s.history.push({ round: j + 1, handSize: rd.handSize, pass: rd.pass, mult: rd.multiplier, changes });
+      s.history.push({ round: baseRounds + j + 1, handSize: rd.handSize, pass: rd.pass, mult: rd.multiplier, changes });
     });
     s.roundIndex = round - 1;
     s.phase = s.roundIndex >= rounds.length ? 'finished' : 'dealer';
@@ -295,22 +392,28 @@
   /*
    * Room vive SOLO sul telefono host ed e' l'unica copia "ufficiale" dei punteggi.
    *
+   * Un telefono puo' avere piu' posti (piu' persone che giocano dallo stesso telefono): i posti sono legati al
+   * clientId del telefono, non alla connessione.
+   *
    * send(peerId, msg): consegna un messaggio JSON a un telefono. Il peerId lo decide il trasporto
    * (per il Bluetooth sara' l'id della connessione). Il telefono dell'host stesso e' il peer 'local'.
    *
    * Messaggi in ingresso (handleMessage):
    *   {t:'join', clientId, name}      entra nella stanza (clientId = id casuale salvato sul telefono,
-   *                                   serve a riprendere il proprio posto dopo una riconnessione)
-   *   {t:'claim', memberId}           prende un posto libero (es. giocatore aggiunto dall'host)
+   *                                   serve a riprendere i propri posti dopo una riconnessione)
+   *   {t:'claim', memberId}           prende un posto libero (es. caricato da una partita salvata)
+   *   {t:'addLocal', name}            aggiunge un'altra persona su questo telefono (solo prima di iniziare)
+   *   {t:'removeLocal', id}           toglie uno dei propri posti (non l'ultimo, solo prima di iniziare)
    *   {t:'act', action}               azione di gioco (vedi reduce)
    *   solo da 'local' (host):
-   *   {t:'lobby', op:'add'|'remove'|'move'|'rename', ...}, {t:'start'}, {t:'reset'}
-   * Messaggi in uscita: {t:'sync', members, game, you, isHost} e {t:'err', error}
+   *   {t:'lobby', op:'add'|'remove'|'move'|'rename', ...}, {t:'start'}, {t:'reset'},
+   *   {t:'startFrom', lastRound, scores:{memberId: punti}}, {t:'load', names, state}
+   * Messaggi in uscita: {t:'sync', members, game, you, mine, isHost} e {t:'err', error}
    */
   class Room {
     constructor({ send }) {
       this.send = send;
-      this.members = []; // { id, name, clientId|null, peerId|null }
+      this.members = []; // { id, name, clientId|null }
       this.game = null;
       this.peers = new Map(); // peerId -> clientId
       this.nextId = 1;
@@ -320,9 +423,24 @@
       return peerId === 'local';
     }
 
-    memberOfPeer(peerId) {
-      const clientId = this.peers.get(peerId);
-      return clientId ? this.members.find((m) => m.clientId === clientId) || null : null;
+    clientOf(peerId) {
+      return this.peers.get(peerId) || null;
+    }
+
+    isConnected(clientId) {
+      if (!clientId) return false;
+      for (const c of this.peers.values()) if (c === clientId) return true;
+      return false;
+    }
+
+    seatsOf(clientId) {
+      return clientId ? this.members.filter((m) => m.clientId === clientId) : [];
+    }
+
+    newMember(name, clientId) {
+      const m = { id: 'm' + this.nextId++, name: String(name || '').trim() || 'Giocatore', clientId };
+      this.members.push(m);
+      return m;
     }
 
     publicMembers() {
@@ -330,27 +448,26 @@
         id: m.id,
         name: m.name,
         hasPhone: m.clientId !== null,
-        connected: m.peerId !== null,
+        connected: this.isConnected(m.clientId),
       }));
     }
 
     syncAll() {
       const members = this.publicMembers();
-      for (const peerId of this.peers.keys()) {
-        const me = this.memberOfPeer(peerId);
+      for (const [peerId, clientId] of this.peers) {
+        const mine = this.seatsOf(clientId).map((m) => m.id);
         this.send(peerId, {
           t: 'sync',
           members,
           game: this.game,
-          you: me ? me.id : null,
+          you: mine[0] || null, // il primo posto (per chi ne ha uno solo)
+          mine,
           isHost: this.isHost(peerId),
         });
       }
     }
 
     peerLeft(peerId) {
-      const m = this.memberOfPeer(peerId);
-      if (m) m.peerId = null;
       this.peers.delete(peerId);
       this.syncAll();
     }
@@ -358,41 +475,56 @@
     handleMessage(peerId, msg) {
       const err = (error) => this.send(peerId, { t: 'err', error });
       if (!msg || typeof msg.t !== 'string') return err('messaggio-non-valido');
+      const clientId = this.clientOf(peerId);
+      const key = (s) => String(s).trim().toLowerCase();
 
       switch (msg.t) {
         case 'join': {
           if (!msg.clientId) return err('clientId-mancante');
           this.peers.set(peerId, msg.clientId);
-          let m = this.members.find((x) => x.clientId === msg.clientId);
-          if (m) {
-            m.peerId = peerId; // riconnessione: riprende il suo posto
-          } else if (!this.game) {
-            this.members.push({
-              id: 'm' + this.nextId++,
-              name: String(msg.name || '').trim() || 'Giocatore',
-              clientId: msg.clientId,
-              peerId,
-            });
-          } // partita gia' iniziata e posto sconosciuto: resta spettatore finche' non fa 'claim'
+          if (!this.seatsOf(msg.clientId).length) {
+            if (!this.game) {
+              this.newMember(msg.name, msg.clientId);
+            } else {
+              // Partita gia' iniziata (o caricata): se c'e' un posto libero con lo stesso nome lo prende,
+              // altrimenti resta spettatore finche' non fa 'claim'.
+              const free = this.members.find((m) => m.clientId === null && key(m.name) === key(msg.name));
+              if (free) free.clientId = msg.clientId;
+            }
+          }
           return this.syncAll();
         }
 
         case 'claim': {
-          const clientId = this.peers.get(peerId);
           if (!clientId) return err('devi-prima-fare-join');
-          if (this.memberOfPeer(peerId)) return err('hai-gia-un-posto');
           const m = this.members.find((x) => x.id === msg.memberId);
           if (!m) return err('posto-sconosciuto');
-          if (m.clientId !== null && m.peerId !== null) return err('posto-occupato');
+          if (m.clientId === clientId) return this.syncAll();
+          if (m.clientId !== null && this.isConnected(m.clientId)) return err('posto-occupato');
           m.clientId = clientId;
-          m.peerId = peerId;
+          return this.syncAll();
+        }
+
+        case 'addLocal': {
+          if (!clientId) return err('devi-prima-fare-join');
+          if (this.game) return err('partita-gia-iniziata');
+          this.newMember(msg.name, clientId);
+          return this.syncAll();
+        }
+
+        case 'removeLocal': {
+          if (this.game) return err('partita-gia-iniziata');
+          const m = this.members.find((x) => x.id === msg.id);
+          if (!m || !clientId || m.clientId !== clientId) return err('non-consentito');
+          if (this.seatsOf(clientId).length <= 1) return err('ultimo-posto');
+          this.members.splice(this.members.indexOf(m), 1);
           return this.syncAll();
         }
 
         case 'act': {
           if (!this.game) return err('partita-non-iniziata');
-          const me = this.memberOfPeer(peerId);
-          const actor = this.isHost(peerId) ? 'host' : me && me.id;
+          const mine = this.seatsOf(clientId).map((m) => m.id);
+          const actor = this.isHost(peerId) ? 'host' : mine.length ? mine : null;
           if (!actor) return err('non-hai-un-posto');
           const r = reduce(this.game, msg.action, actor);
           if (!r.ok) return err(r.error);
@@ -402,6 +534,7 @@
 
         case 'lobby':
         case 'start':
+        case 'startFrom':
         case 'load':
         case 'reset': {
           if (!this.isHost(peerId)) return err('solo-host');
@@ -415,7 +548,12 @@
 
     hostCommand(peerId, msg, err) {
       if (msg.t === 'reset') {
-        this.game = null; // si torna alla lobby, i posti restano
+        if (this.game) {
+          // si torna alla lobby con i giocatori nell'ordine in cui si stava giocando; i posti restano
+          const pos = new Map(this.game.players.map((p, i) => [p.id, i]));
+          this.members.sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : 999) - (pos.has(b.id) ? pos.get(b.id) : 999));
+        }
+        this.game = null;
         return this.syncAll();
       }
       // Carica una partita salvata (msg.names, msg.state da importText). I posti si abbinano per nome
@@ -429,18 +567,24 @@
         }
         const used = new Set();
         const key = (s) => String(s).trim().toLowerCase();
+        const old = this.members;
         this.members = msg.names.map((name) => {
-          const k = this.members.findIndex((m, j) => !used.has(j) && key(m.name) === key(name));
+          const k = old.findIndex((m, j) => !used.has(j) && key(m.name) === key(name));
           if (k >= 0) {
             used.add(k);
-            this.members[k].name = String(name).trim(); // vale il nome scritto nel file salvato
-            return this.members[k];
+            old[k].name = String(name).trim(); // vale il nome scritto nel file salvato
+            return old[k];
           }
-          return { id: 'm' + this.nextId++, name: String(name).trim() || 'Giocatore', clientId: null, peerId: null };
+          return { id: 'm' + this.nextId++, name: String(name).trim() || 'Giocatore', clientId: null };
         });
         if (state) {
           state.players.forEach((p, i) => (p.id = this.members[i].id));
           state.history.forEach((h) => h.changes.forEach((c, i) => (c.playerId = this.members[i].id)));
+          if (state.base) {
+            const scores = {};
+            state.players.forEach((p, i) => (scores[p.id] = Object.values(state.base.scores)[i]));
+            state.base.scores = scores;
+          }
           this.game = state;
         }
         return this.syncAll();
@@ -451,17 +595,30 @@
         this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name })));
         return this.syncAll();
       }
+      // Parti da punteggi gia' fatti: ultimo round giocato + totale di ogni giocatore (msg.scores per id del posto).
+      if (msg.t === 'startFrom') {
+        if (this.game) return err('partita-gia-iniziata');
+        if (this.members.length < 2) return err('servono-almeno-2-giocatori');
+        const scores = msg.scores || {};
+        try {
+          this.game = createGameFromTotals(
+            this.members.map((m) => {
+              const raw = scores[m.id];
+              return { id: m.id, name: m.name, score: raw === undefined || raw === '' ? 0 : Number(raw) };
+            }),
+            Number(msg.lastRound === undefined || msg.lastRound === '' ? 0 : msg.lastRound)
+          );
+        } catch (e) {
+          return err(e.message === 'round-non-valido' || e.message === 'punteggio-non-valido' ? e.message : 'file-non-valido');
+        }
+        return this.syncAll();
+      }
       // lobby: possibile solo prima dell'inizio
       if (this.game) return err('partita-gia-iniziata');
       const i = this.members.findIndex((m) => m.id === msg.id);
       switch (msg.op) {
-        case 'add': // giocatore senza telefono, lo gestisce l'host (o qualcuno con 'claim')
-          this.members.push({
-            id: 'm' + this.nextId++,
-            name: String(msg.name || '').trim() || 'Giocatore',
-            clientId: null,
-            peerId: null,
-          });
+        case 'add': // un'altra persona che gioca da questo telefono (quello dell'host)
+          this.newMember(msg.name, this.clientOf(peerId));
           break;
         case 'remove':
           if (i < 0) return err('posto-sconosciuto');
@@ -500,6 +657,12 @@
     claim(memberId) {
       this.send({ t: 'claim', memberId });
     }
+    addLocal(name) {
+      this.send({ t: 'addLocal', name });
+    }
+    removeLocal(id) {
+      this.send({ t: 'removeLocal', id });
+    }
     act(action) {
       this.send({ t: 'act', action });
     }
@@ -520,6 +683,8 @@
     roundsFor,
     scoreFor,
     createGame,
+    createGameFromTotals,
+    startIndex,
     derive,
     standings,
     reduce,
