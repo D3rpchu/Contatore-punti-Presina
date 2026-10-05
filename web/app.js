@@ -26,6 +26,8 @@
     'ultimo-posto': 'Non puoi togliere il tuo unico posto.',
     'giocatore-sconosciuto': 'Giocatore non trovato.',
     'partita-finita': 'La partita è finita.',
+    'mazzo-troppo-piccolo': 'Il mazzo ha meno carte dei giocatori: scegli un mazzo più grande.',
+    'mazzo-non-valido': 'Numero di carte non valido.',
   };
 
   /* ---------------- stato dell'app (solo interfaccia) ---------------- */
@@ -271,18 +273,24 @@
     const addBox = `<div class="card"><label for="newName">Aggiungi un'altra persona che gioca da questo telefono</label>
         <div class="row"><input type="text" id="newName" maxlength="24" autocomplete="off" value="${esc(app.draft.newName || '')}"><button class="secondary" data-act="addMember">Aggiungi</button></div>
         <p class="note" style="margin-top:10px">Ogni persona sceglierà la propria chiamata da questo telefono.</p></div>`;
+    const nPl = v.members.length;
+    const deckRow = v.isHost
+      ? `<div class="sumBox"><div class="muted tiny">CARTE DEL MAZZO</div>
+          <div class="actions" style="margin-top:8px">${[40, 20, 12, 8].map((c) => `<button class="${v.deck === c ? 'primary' : 'secondary'}" data-act="deck" data-value="${c}" ${c < nPl ? 'disabled' : ''}>${c}</button>`).join('')}</div>
+          <p class="note" style="margin:8px 0 0">${nPl >= 2 ? `${Core.roundsFor(nPl, v.deck).length} round` : 'Servono almeno 2 giocatori'}${v.deck !== 40 ? ' — <b>mazzo ridotto, per provare</b>' : ' — partita normale'}</p></div>`
+      : v.deck !== 40 ? `<div class="banner">Mazzo ridotto per provare: ${v.deck} carte.</div>` : '';
     const hostPart = v.isHost
-      ? `<div class="card"><p class="note">Metti i giocatori <b>nell'ordine di gioco</b> (usa ↑ ↓). Ad ogni round il mazziere cambia; prima di cominciare potrai anche sceglierlo.</p>
+      ? `<div class="card">${deckRow}<p class="note">Metti i giocatori <b>nell'ordine di gioco</b> (usa ↑ ↓). Ad ogni round il mazziere cambia; prima di cominciare potrai anche sceglierlo.</p>
           <div class="actions"><button class="primary" data-act="start" ${v.members.length < 2 ? 'disabled' : ''}>Inizia partita (${v.members.length} giocatori)</button></div>
           <div class="actions"><button class="secondary" data-act="load">Carica partita salvata</button><button class="secondary" data-act="fromScoresOpen" ${v.members.length < 2 ? 'disabled' : ''}>Riprendi da punteggi</button></div>
           <div class="actions"><button class="danger ${app.armed === 'close' ? 'armed' : ''}" data-act="close">${app.armed === 'close' ? 'Tocca ancora per chiudere' : 'Chiudi stanza'}</button></div></div>`
       : `<div class="card"><p class="note">In attesa che chi ha creato la stanza inizi la partita…</p><div class="actions"><button class="secondary" data-act="leave">Esci</button></div></div>`;
-    return `${claimBanner(v)}<div class="card"><h2>Stanza di ${esc(hostName(v))}</h2><div class="list">${rows}</div></div>${mine.length ? addBox : ''}${hostPart}`;
+    return `${claimBanner(v)}${v.isHost ? '' : deckRow}<div class="card"><h2>Stanza di ${esc(hostName(v))}</h2><div class="list">${rows}</div></div>${mine.length ? addBox : ''}${hostPart}`;
   }
 
   // Modulo "riprendi da punteggi": ultimo round finito + totale di ogni giocatore (nell'ordine della lobby).
   function fromScoresScreen(v) {
-    const total = Core.roundsFor(v.members.length).length;
+    const total = Core.roundsFor(v.members.length, v.deck).length;
     const scores = app.draft.scores || {};
     const rows = v.members.map((m) => `<div class="item"><label for="score-${m.id}" style="margin:0;font-weight:800;font-size:16px;color:inherit">${esc(m.name)}</label>
         <input type="number" id="score-${m.id}" data-draft="score:${m.id}" inputmode="numeric" step="1" placeholder="0" value="${esc(scores[m.id] ?? '')}" style="width:110px"></div>`).join('');
@@ -329,7 +337,7 @@
     const header = `<div class="card"><div class="roundHead">
         <div><div class="muted tiny">ROUND</div><div class="big">${finished ? 'Fine' : `${g.roundIndex + 1} / ${g.rounds.length}`}</div></div>
         ${finished ? '' : `<div><div class="muted tiny">CARTE A TESTA</div><div class="big">${d.handSize}</div></div>`}
-      </div>${who}</div>`;
+      </div>${who}${g.deck !== 40 ? `<div class="note" style="margin-top:8px">Mazzo ridotto (prova): ${g.deck} carte</div>` : ''}</div>`;
     return `${header}${finished ? finishedCard(v, g) : phaseCard(v, g, d)}`;
   }
 
@@ -539,11 +547,12 @@
       if (text === null) return;
       try {
         const data = Core.importText(text);
-        roomCmd({ t: 'load', names: data.names, state: data.state });
+        roomCmd({ t: 'load', names: data.names, state: data.state, deck: data.deck });
       } catch (e) {
         toast('Impossibile caricare il file: il formato non è valido.');
       }
     },
+    deck(d) { roomCmd({ t: 'lobby', op: 'deck', value: Number(d.value) }); },
     fromScoresOpen() { app.fromScores = true; render(); },
     fromScoresClose() { app.fromScores = false; render(); },
     fromScoresGo() {
