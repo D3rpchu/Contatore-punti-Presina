@@ -64,3 +64,14 @@ body.hasTabs .wrap{padding-bottom:92px}
 .tabs button.on{background:#6d7cff;color:#fff}
 .item.sel{border-color:#8c98ff;background:#162040}
 input[type=number]{-moz-appearance:textfield}
+
+/* Inserimento diretto: ogni giocatore ha i propri tasti numerici sotto al nome. */
+.playerNumberList{display:flex;flex-direction:column;gap:10px}
+.playerNumberRow{background:#0f1629;border:1px solid #283655;border-radius:14px;padding:10px 11px}
+.playerNumberRow.active{border-color:#6d7cff}
+.playerNumberName{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;margin-bottom:8px}
+.currentNumber{margin-left:auto;color:#aab4cf;font-size:13px}
+.compactGrid{gap:5px}
+.compactGrid .numberBtn{min-width:40px;height:40px;padding:4px;font-size:16px}
+.reviewList{margin-bottom:12px}
+@media(max-width:520px){.playerNumberRow{padding:9px}.compactGrid .numberBtn{min-width:38px;height:38px}}
