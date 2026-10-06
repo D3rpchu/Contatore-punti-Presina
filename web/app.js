@@ -297,13 +297,32 @@
 
   function hostName() { return app.role === 'host' ? app.name : app.lastHost ? app.lastHost.name : ''; }
 
-  function numberGrid(max, { selected = null, forbidden = null, action, player }) {
-    let html = '<div class="numberGrid">';
+  function numberGrid(max, { selected = null, forbidden = null, action, player, disabled = false }) {
+    let html = '<div class="numberGrid compactGrid">';
     for (let x = 0; x <= max; x++) {
       const bad = x === forbidden;
-      html += `<button class="numberBtn ${selected === x ? 'selected' : ''} ${bad ? 'forbidden' : ''}" data-act="${action}" data-player="${player}" data-value="${x}" ${bad ? 'disabled' : ''}>${x}</button>`;
+      const off = disabled || bad;
+      html += `<button class="numberBtn ${selected === x ? 'selected' : ''} ${bad ? 'forbidden' : ''}" data-act="${action}" data-player="${player}" data-value="${x}" ${off ? 'disabled' : ''}>${x}</button>`;
     }
     return html + '</div>';
+  }
+
+  function playerNumberRows(v, g, d, kind) {
+    const taken = kind === 'taken';
+    return d.order.map((idx) => {
+      const p = g.players[idx];
+      const value = taken ? g.taken[idx] : g.bets[idx];
+      const allowed = canAct(p.id) && (!taken || g.phase !== 'review');
+      const selectable = taken || idx !== d.dealer || d.dealerReady;
+      const disabled = !allowed || !selectable;
+      const forbidden = !taken && idx === d.dealer ? d.forbiddenBet : null;
+      const label = taken ? 'prese' : 'chiamata';
+      return `<div class="playerNumberRow ${allowed && selectable ? 'active' : ''}">
+        <div class="playerNumberName"><span class="name">${esc(p.name)}</span>${idx === d.dealer ? ' <span class="muted tiny">mazziere</span>' : ''}
+          <span class="currentNumber">${value === null ? '—' : `${label}: <b>${value}</b>`}</span></div>
+        ${numberGrid(d.handSize, { selected: value, forbidden, action: taken ? 'setTaken' : 'bet', player: p.id, disabled })}
+      </div>`;
+    }).join('');
   }
 
   /* ---------------- partita: tre schede ---------------- */
@@ -334,7 +353,6 @@
   }
 
   function phaseCard(v, g, d) {
-    const n = g.players.length;
     switch (g.phase) {
       case 'dealer': {
         if (app.table && v.isHost) return tableEditor(v, g, d);
@@ -355,7 +373,7 @@
         return bettingCard(v, g, d);
 
       case 'play': {
-        const order = d.order.map((idx) => `<div class="item ${canAct(g.players[idx].id) ? 'me' : ''}"><span>${esc(g.players[idx].name)}${idx === d.dealer ? ' <span class="muted tiny">mazziere</span>' : ''}</span><strong>${g.bets[idx]}</strong></div>`).join('');
+        const order = d.order.map((idx) => `<div class="item"><span>${esc(g.players[idx].name)}${idx === d.dealer ? ' <span class="muted tiny">mazziere</span>' : ''}</span><strong>${g.bets[idx]}</strong></div>`).join('');
         const seated = v.isHost || mineOf(v).length > 0;
         const back = seated ? '<button class="secondary" data-act="undoBet">Cambia le puntate</button>' : '';
         return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:16px">
@@ -372,80 +390,38 @@
     return '';
   }
 
-  // Puntate: ognuno sceglie la sua, in qualsiasi ordine. Il mazziere per ultimo. Si va avanti quando hanno scelto tutti.
+  // Ognuno vede subito i tasti sotto il proprio nome. I tasti sono attivi solo per i giocatori controllati da quel telefono.
   function bettingCard(v, g, d) {
     const n = g.players.length;
     const chosen = g.bets.filter((x) => x !== null).length;
     const dealerP = g.players[d.dealer];
-    const selectable = (idx) => idx !== d.dealer || d.dealerReady;
-    const idxOfId = (id) => g.players.findIndex((p) => p.id === id);
-    let sel = app.betFor && canAct(app.betFor) && idxOfId(app.betFor) >= 0 && selectable(idxOfId(app.betFor)) ? app.betFor : null;
-    if (!sel) {
-      const firstMine = d.order.find((idx) => mineOf(v).includes(g.players[idx].id) && g.bets[idx] === null && selectable(idx));
-      sel = firstMine === undefined ? null : g.players[firstMine].id;
-    }
-    const selIdx = sel ? idxOfId(sel) : -1;
-    const rows = d.order.map((idx) => {
-      const p = g.players[idx];
-      const b = g.bets[idx];
-      const tappable = canAct(p.id) && selectable(idx);
-      const val = b !== null ? `<strong>${b}</strong>` : idx === d.dealer && !d.dealerReady ? '<span class="muted tiny">per ultimo</span>' : '<span class="muted">…</span>';
-      return `<div class="item ${p.id === sel ? 'sel' : ''} ${canAct(p.id) ? 'me' : ''} ${tappable ? 'tap' : ''}" ${tappable ? `data-act="pickBet" data-player="${p.id}"` : ''}>
-        <span>${esc(p.name)}${idx === d.dealer ? ' <span class="muted tiny">mazziere</span>' : ''}</span>${val}</div>`;
-    }).join('');
     const warn = d.forbiddenBet !== null
       ? `<br><span class="tiny">Il mazziere (${esc(dealerP.name)}) non può dire ${d.forbiddenBet}, perché la somma farebbe ${d.handSize}.</span>`
       : !d.dealerReady ? `<br><span class="tiny">Il mazziere (${esc(dealerP.name)}) sceglie per ultimo, quando hanno scelto gli altri.</span>` : '';
-    const sumInfo = `<div class="sumBox">Somma puntate: <b class="${d.sumBets === d.handSize ? 'sumBad' : 'sumGood'}">${d.sumBets}</b> / ${d.handSize}${warn}</div>`;
-    let grid;
-    if (selIdx >= 0) {
-      const own = mineOf(v).length <= 1 && mineOf(v).includes(sel);
-      grid = `<p class="stepSub" style="margin-top:12px">${own ? 'Quante mani punti?' : `Puntata di <b>${esc(g.players[selIdx].name)}</b>:`}</p>${numberGrid(d.handSize, { selected: g.bets[selIdx], forbidden: selIdx === d.dealer ? d.forbiddenBet : null, action: 'bet', player: sel })}`;
-    } else if (mineOf(v).length && !v.isHost) {
-      grid = `<p class="note" style="margin-top:12px">Hai scelto. Aspetta gli altri (${n - chosen} ${n - chosen === 1 ? 'manca' : 'mancano'}). Per cambiare tocca il tuo nome.</p>`;
-    } else if (v.isHost) {
-      grid = '<p class="note" style="margin-top:12px">Tocca un nome per inserire tu la puntata al posto suo.</p>';
-    } else {
-      grid = '<p class="note" style="margin-top:12px">Aspetta che i giocatori scelgano le loro puntate.</p>';
-    }
-    return `<div class="card"><div class="stepTitle">Quante mani punti?</div>
-      <p class="stepSub">Ognuno sceglie la sua, in qualsiasi ordine. Si va avanti quando hanno scelto tutti.</p>
+    const sumInfo = `<div class="sumBox">Somma chiamate: <b class="${d.sumBets === d.handSize ? 'sumBad' : 'sumGood'}">${d.sumBets}</b> / ${d.handSize}${warn}</div>`;
+    return `<div class="card"><div class="stepTitle">Quante mani chiami?</div>
+      <p class="stepSub">Scegli direttamente il numero sotto il nome del giocatore. Ogni telefono può inserire i giocatori assegnati.</p>
       <div class="progress"><div style="width:${Math.max(6, (chosen / n) * 100)}%"></div></div>
-      <div class="list">${rows}</div>${sumInfo}${grid}</div>`;
+      <div class="playerNumberList">${playerNumberRows(v, g, d, 'bet')}</div>${sumInfo}</div>`;
   }
 
   function takenCard(v, g, d) {
     const review = g.phase === 'review';
-    const idxOfId = (id) => g.players.findIndex((p) => p.id === id);
-    // chi sto modificando: la riga toccata, altrimenti il primo dei miei che non ha ancora inserito
-    let sel = app.takenFor && canAct(app.takenFor) ? app.takenFor : null;
-    if (!sel && !review) {
-      const firstMine = d.order.find((idx) => mineOf(v).includes(g.players[idx].id) && g.taken[idx] === null);
-      sel = firstMine === undefined ? null : g.players[firstMine].id;
-    }
-    const selIdx = sel ? idxOfId(sel) : -1;
-    const rows = d.order.map((idx) => {
-      const p = g.players[idx];
-      const t = g.taken[idx];
-      const delta = review ? Core.scoreFor(g.bets[idx], t, d.multiplier) : null;
-      const cls = delta === null ? '' : delta > 0 ? 'deltaPos' : delta < 0 ? 'deltaNeg' : 'deltaZero';
-      const tappable = canAct(p.id);
-      return `<div class="item ${p.id === sel ? 'sel' : ''} ${canAct(p.id) ? 'me' : ''} ${tappable ? 'tap' : ''}" ${tappable ? `data-act="pickTaken" data-player="${p.id}"` : ''}>
-        <span>${esc(p.name)} <span class="muted tiny">punta ${g.bets[idx]}</span></span>
-        <span>${t === null ? '<span class="muted">—</span>' : `<strong>${t}</strong>`}${delta === null ? '' : ` <span class="${cls}">${delta >= 0 ? '+' : ''}${delta}</span> <span class="muted tiny">→ ${p.score + delta}</span>`}</span></div>`;
-    }).join('');
     const all = g.taken.every((x) => x !== null);
     const ok = d.sumTaken === d.handSize;
     const sumBox = `<div class="sumBox">Mani prese in totale: <b class="${ok ? 'sumGood' : all ? 'sumBad' : 'sumWarn'}">${d.sumTaken}</b> / ${d.handSize}
       ${all && !ok ? '<br><span class="tiny">La somma non torna: controllate i numeri e correggete.</span>' : ''}</div>`;
-    const own = mineOf(v).length <= 1 && mineOf(v).includes(sel);
-    const grid = selIdx >= 0
-      ? `<p class="stepSub">${own ? 'Quante mani hai preso?' : `Mani prese da <b>${esc(g.players[selIdx].name)}</b>:`}</p>${numberGrid(d.handSize, { selected: g.taken[selIdx], action: 'setTaken', player: sel })}`
-      : `<p class="note">${v.isHost ? 'Tocca un nome per inserire o correggere le mani prese.' : mineOf(v).length ? 'Hai inserito le tue. Per correggere tocca il tuo nome.' : 'Aspetta che i giocatori inseriscano le loro mani prese.'}</p>`;
-    return `<div class="card"><div class="stepTitle">${review ? 'Controlla il round' : 'Mani prese'}</div>
-      <p class="stepSub">${review ? 'Se tutto è giusto, chi ha creato la stanza applica i punteggi. Per correggere tocca un nome.' : 'Ognuno inserisce le sue, in qualsiasi ordine.'}</p>
-      <div class="list">${rows}</div>${sumBox}${grid}
-      ${review ? `<div class="actions">${v.isHost ? '<button class="primary" data-act="apply">Applica punteggi del round</button>' : '<p class="note">In attesa che chi ha creato la stanza applichi i punteggi.</p>'}</div>` : ''}</div>`;
+    const reviewRows = review ? `<div class="list reviewList">${d.order.map((idx) => {
+      const p = g.players[idx];
+      const delta = Core.scoreFor(g.bets[idx], g.taken[idx], d.multiplier);
+      const cls = delta > 0 ? 'deltaPos' : delta < 0 ? 'deltaNeg' : 'deltaZero';
+      return `<div class="item"><span>${esc(p.name)} <span class="muted tiny">${g.bets[idx]} → ${g.taken[idx]}</span></span><span class="${cls}">${delta >= 0 ? '+' : ''}${delta} <span class="muted tiny">→ ${p.score + delta}</span></span></div>`;
+    }).join('')}</div>` : '';
+    return `<div class="card"><div class="stepTitle">${review ? 'Controlla il round' : 'Quante mani hai preso?'}</div>
+      <p class="stepSub">${review ? 'Controlla i risultati. Se serve, torna indietro modificando i numeri sotto i nomi.' : 'Scegli direttamente il numero sotto il nome del giocatore. Ogni telefono può inserire i giocatori assegnati.'}</p>
+      ${review ? reviewRows : `<div class="playerNumberList">${playerNumberRows(v, g, d, 'taken')}</div>`}
+      ${sumBox}
+      ${review ? `<div class="actions">${v.isHost ? '<button class="primary" data-act="apply">Applica punteggi del round</button>' : '<p class="note">In attesa che il mazziere applichi i punteggi.</p>'}</div>` : ''}</div>`;
   }
 
   // Scelta di mazziere e ordine a mano (solo host, tra un round e l'altro): i punti restano agli stessi giocatori.
@@ -558,11 +534,9 @@
     },
 
     startRound() { act({ type: 'startRound' }); },
-    pickBet(d) { app.betFor = d.player; render(); },
     bet(d) { app.betFor = null; act({ type: 'bet', player: d.player, value: Number(d.value) }); },
     undoBet() { act({ type: 'undoBet' }); },
     endPlay() { act({ type: 'endPlay' }); },
-    pickTaken(d) { app.takenFor = d.player; render(); },
     setTaken(d) { app.takenFor = null; act({ type: 'setTaken', player: d.player, value: Number(d.value) }); },
     apply() { app.takenFor = null; act({ type: 'applyRound' }); },
     undoRound() { confirmTap('undoRound', () => act({ type: 'undoRound' })); },
