@@ -64,3 +64,8 @@ body.hasTabs .wrap{padding-bottom:92px}
 .tabs button.on{background:#6d7cff;color:#fff}
 .item.sel{border-color:#8c98ff;background:#162040}
 input[type=number]{-moz-appearance:textfield}
+
+.item.col{flex-direction:column;align-items:stretch;gap:10px}
+.prHead{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.scoreBox{text-align:right}
+.lastDelta{font-size:13px;font-weight:800}

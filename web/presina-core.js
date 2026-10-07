@@ -220,7 +220,7 @@
 
       case 'endPlay': {
         if (s.phase !== 'play') return fail('fase-sbagliata');
-        if (!isHost) return fail('solo-host');
+        if (!mayAct(d.dealer)) return fail('non-consentito'); // il mazziere (o host) chiude le giocate
         s.phase = 'taken';
         return done();
       }
@@ -240,7 +240,7 @@
 
       case 'applyRound': {
         if (s.phase !== 'review') return fail('fase-sbagliata');
-        if (!isHost) return fail('solo-host');
+        if (!mayAct(d.dealer)) return fail('non-consentito'); // il mazziere (o host) applica i punteggi
         const changes = s.players.map((p, i) => {
           const delta = scoreFor(s.bets[i], s.taken[i], d.multiplier);
           p.score += delta;
@@ -321,13 +321,15 @@
     const round = s.roundIndex + 1;
     const names = s.players.map((p) => p.name.replace(/,/g, ' '));
     const lines = [`${names.length}, ${round}, ${names.join(', ')}`];
+    if (s.deck !== DECK_CARDS) lines.push(`@deck, ${s.deck}`); // mazzo ridotto (prove)
     if (s.base) lines.push(['@base', s.base.rounds, ...s.players.map((p) => s.base.scores[p.id])].join(', '));
     s.history.forEach((h) => lines.push(h.changes.map((c) => c.delta).join(', ')));
     return lines.join('\n') + '\n';
   }
 
   // Ritorna { names, round, state }. Con round 0 e' solo una lista giocatori (state = null).
-  function importText(text, { deck = DECK_CARDS } = {}) {
+  function importText(text, opts = {}) {
+    let deck = opts.deck || DECK_CARDS;
     const lines = text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     if (!lines.length) throw new Error('File vuoto');
     const head = lines[0].split(',').map((x) => x.trim());
@@ -341,15 +343,24 @@
 
     let base = null;
     let from = 1;
-    if (lines[1] && lines[1].startsWith('@base')) {
-      const parts = lines[1].split(',').map((x) => x.trim());
-      const rounds = Number(parts[1]);
-      const scores = parts.slice(2).map(Number);
-      if (!Number.isInteger(rounds) || rounds < 0 || scores.length !== n || scores.some((x) => !Number.isInteger(x))) {
-        throw new Error('Punto di partenza non valido');
+    // righe opzionali dopo l'intestazione (i file vecchi non le hanno): @deck, carte  /  @base, round, punti...
+    while (lines[from] && lines[from].startsWith('@')) {
+      const parts = lines[from].split(',').map((x) => x.trim());
+      if (parts[0] === '@deck') {
+        const dk = Number(parts[1]);
+        if (!Number.isInteger(dk) || dk < n || dk > DECK_CARDS) throw new Error('Mazzo non valido');
+        deck = dk;
+      } else if (parts[0] === '@base') {
+        const rounds = Number(parts[1]);
+        const scores = parts.slice(2).map(Number);
+        if (!Number.isInteger(rounds) || rounds < 0 || scores.length !== n || scores.some((x) => !Number.isInteger(x))) {
+          throw new Error('Punto di partenza non valido');
+        }
+        base = { rounds, scores };
+      } else {
+        throw new Error('Riga non riconosciuta');
       }
-      base = { rounds, scores };
-      from = 2;
+      from++;
     }
     const rows = lines.slice(from).map((line) =>
       line.split(',').map((x) => {
@@ -363,7 +374,7 @@
     if (rows.length !== Math.max(0, round - 1 - baseRounds)) throw new Error('Numero round non valido');
     const rounds = roundsFor(n, deck);
     if (round > rounds.length + 1) throw new Error('Round oltre la fine della partita');
-    if (round === 0) return { names, round, state: null };
+    if (round === 0) return { names, round, state: null, deck };
 
     const s = createGame(names, { deck });
     if (base) {
@@ -382,7 +393,7 @@
     });
     s.roundIndex = round - 1;
     s.phase = s.roundIndex >= rounds.length ? 'finished' : 'dealer';
-    return { names, round, state: s };
+    return { names, round, state: s, deck };
   }
 
   /* ------------------------------------------------------------------ */
@@ -406,7 +417,7 @@
    *   {t:'removeLocal', id}           toglie uno dei propri posti (non l'ultimo, solo prima di iniziare)
    *   {t:'act', action}               azione di gioco (vedi reduce)
    *   solo da 'local' (host):
-   *   {t:'lobby', op:'add'|'remove'|'move'|'rename', ...}, {t:'start'}, {t:'reset'},
+   *   {t:'lobby', op:'add'|'remove'|'move'|'rename'|'deck', ...}, {t:'start'}, {t:'reset'},
    *   {t:'startFrom', lastRound, scores:{memberId: punti}}, {t:'load', names, state}
    * Messaggi in uscita: {t:'sync', members, game, you, mine, isHost} e {t:'err', error}
    */
@@ -415,6 +426,8 @@
       this.send = send;
       this.members = []; // { id, name, clientId|null }
       this.game = null;
+      this.firstDealer = null; // id del posto che fa il primo mazziere (null = l'ultimo della lista)
+      this.deck = DECK_CARDS; // carte del mazzo (si riducono per provare con pochi round)
       this.peers = new Map(); // peerId -> clientId
       this.nextId = 1;
     }
@@ -443,6 +456,11 @@
       return m;
     }
 
+    firstDealerId() {
+      if (this.firstDealer && this.members.some((m) => m.id === this.firstDealer)) return this.firstDealer;
+      return this.members.length ? this.members[this.members.length - 1].id : null;
+    }
+
     publicMembers() {
       return this.members.map((m) => ({
         id: m.id,
@@ -460,6 +478,8 @@
           t: 'sync',
           members,
           game: this.game,
+          deck: this.game ? this.game.deck : this.deck,
+          firstDealer: this.game ? null : this.firstDealerId(),
           you: mine[0] || null, // il primo posto (per chi ne ha uno solo)
           mine,
           isHost: this.isHost(peerId),
@@ -587,12 +607,19 @@
           }
           this.game = state;
         }
+        if (msg.deck) this.deck = msg.deck;
         return this.syncAll();
       }
       if (msg.t === 'start') {
         if (this.game) return err('partita-gia-iniziata');
         if (this.members.length < 2) return err('servono-almeno-2-giocatori');
-        this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name })));
+        if (this.members.length > this.deck) return err('mazzo-troppo-piccolo');
+        this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name })), { deck: this.deck });
+        const fd = this.firstDealerId();
+        if (fd !== this.members[this.members.length - 1].id) {
+          const r = reduce(this.game, { type: 'setDealer', player: fd }, 'host');
+          if (r.ok) this.game = r.state;
+        }
         return this.syncAll();
       }
       // Parti da punteggi gia' fatti: ultimo round giocato + totale di ogni giocatore (msg.scores per id del posto).
@@ -606,10 +633,11 @@
               const raw = scores[m.id];
               return { id: m.id, name: m.name, score: raw === undefined || raw === '' ? 0 : Number(raw) };
             }),
-            Number(msg.lastRound === undefined || msg.lastRound === '' ? 0 : msg.lastRound)
+            Number(msg.lastRound === undefined || msg.lastRound === '' ? 0 : msg.lastRound),
+            { deck: this.deck }
           );
         } catch (e) {
-          return err(e.message === 'round-non-valido' || e.message === 'punteggio-non-valido' ? e.message : 'file-non-valido');
+          return err(['round-non-valido', 'punteggio-non-valido'].includes(e.message) ? e.message : this.members.length > this.deck ? 'mazzo-troppo-piccolo' : 'file-non-valido');
         }
         return this.syncAll();
       }
@@ -630,6 +658,16 @@
           [this.members[i], this.members[j]] = [this.members[j], this.members[i]];
           break;
         }
+        case 'deck': {
+          const dk = Number(msg.value);
+          if (!Number.isInteger(dk) || dk < 2 || dk > DECK_CARDS) return err('mazzo-non-valido');
+          this.deck = dk;
+          break;
+        }
+        case 'dealer':
+          if (i < 0) return err('posto-sconosciuto');
+          this.firstDealer = this.members[i].id;
+          break;
         case 'rename':
           if (i < 0) return err('posto-sconosciuto');
           this.members[i].name = String(msg.name || '').trim() || this.members[i].name;

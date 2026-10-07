@@ -9,8 +9,8 @@
     'non-e-il-tuo-turno': 'Non è il tuo turno.',
     'valore-vietato': "Questo numero non è permesso all'ultimo che dichiara.",
     'valore-non-valido': 'Numero non valido.',
-    'non-consentito': 'Non puoi farlo da questo telefono.',
     'solo-host': 'Solo chi ha creato la stanza può farlo.',
+    'non-consentito': 'Non puoi farlo da questo telefono.',
     'fase-sbagliata': 'Il gioco è già andato avanti.',
     'non-hai-un-posto': 'Prima scegli il tuo nome.',
     'hai-gia-un-posto': 'Hai già un posto.',
@@ -26,6 +26,8 @@
     'ultimo-posto': 'Non puoi togliere il tuo unico posto.',
     'giocatore-sconosciuto': 'Giocatore non trovato.',
     'partita-finita': 'La partita è finita.',
+    'mazzo-troppo-piccolo': 'Il mazzo ha meno carte dei giocatori: scegli un mazzo più grande.',
+    'mazzo-non-valido': 'Numero di carte non valido.',
   };
 
   /* ---------------- stato dell'app (solo interfaccia) ---------------- */
@@ -73,7 +75,15 @@
   }
   const view = () => (app.client && app.client.view) || null;
   const mineOf = (v) => (v && v.mine) || [];
-  const canAct = (pid) => { const v = view(); return !!v && (v.isHost || mineOf(v).includes(pid)); };
+  const canAct = (pid) => {
+    const v = view();
+    if (!v) return false;
+    if (mineOf(v).includes(pid)) return true;
+    const m = v.members.find((x) => x.id === pid);
+    return !!(v.isHost && m && !(m.hasPhone && m.connected)); // l'host copre i posti senza telefono
+  };
+  // nessun telefono collegato controlla questo giocatore?
+  const unattended = (v, pid) => { const m = v.members.find((x) => x.id === pid); return !m || !(m.hasPhone && m.connected); };
   const act = (action) => app.client.act(action);
 
   /* Pulsante distruttivo: il primo tocco lo "arma", il secondo (entro 3 secondi) conferma. */
@@ -262,7 +272,7 @@
       const tag = isMine ? ' <span class="muted tiny">(questo telefono)</span>' : !m.hasPhone ? ' <span class="muted tiny">(senza telefono)</span>' : '';
       let ctl = '';
       if (v.isHost) {
-        ctl = `<span class="row"><button class="secondary mini" data-act="up" data-id="${m.id}" ${i === 0 ? 'disabled' : ''}>↑</button><button class="secondary mini" data-act="down" data-id="${m.id}" ${i === v.members.length - 1 ? 'disabled' : ''}>↓</button><button class="danger mini" data-act="remove" data-id="${m.id}">✕</button></span>`;
+        ctl = `<span class="row"><button class="secondary mini" data-act="up" data-id="${m.id}" ${i === 0 ? 'disabled' : ''}>↑</button><button class="secondary mini" data-act="down" data-id="${m.id}" ${i === v.members.length - 1 ? 'disabled' : ''}>↓</button><button class="${v.firstDealer === m.id ? 'primary' : 'secondary'} mini" data-act="dealer" data-id="${m.id}">${v.firstDealer === m.id ? '✓ Mazziere' : 'Mazziere'}</button><button class="danger mini" data-act="remove" data-id="${m.id}">✕</button></span>`;
       } else if (isMine && mine.length > 1) {
         ctl = `<button class="danger mini" data-act="removeLocal" data-id="${m.id}">✕</button>`;
       }
@@ -271,18 +281,24 @@
     const addBox = `<div class="card"><label for="newName">Aggiungi un'altra persona che gioca da questo telefono</label>
         <div class="row"><input type="text" id="newName" maxlength="24" autocomplete="off" value="${esc(app.draft.newName || '')}"><button class="secondary" data-act="addMember">Aggiungi</button></div>
         <p class="note" style="margin-top:10px">Ogni persona sceglierà la propria chiamata da questo telefono.</p></div>`;
+    const nPl = v.members.length;
+    const deckRow = v.isHost
+      ? `<div class="sumBox"><div class="muted tiny">CARTE DEL MAZZO</div>
+          <div class="actions" style="margin-top:8px">${[40, 20, 12, 8].map((c) => `<button class="${v.deck === c ? 'primary' : 'secondary'}" data-act="deck" data-value="${c}" ${c < nPl ? 'disabled' : ''}>${c}</button>`).join('')}</div>
+          <p class="note" style="margin:8px 0 0">${nPl >= 2 ? `${Core.roundsFor(nPl, v.deck).length} round` : 'Servono almeno 2 giocatori'}${v.deck !== 40 ? ' — <b>mazzo ridotto, per provare</b>' : ' — partita normale'}</p></div>`
+      : v.deck !== 40 ? `<div class="banner">Mazzo ridotto per provare: ${v.deck} carte.</div>` : '';
     const hostPart = v.isHost
-      ? `<div class="card"><p class="note">Metti i giocatori <b>nell'ordine di gioco</b> (usa ↑ ↓). Ad ogni round il mazziere cambia; prima di cominciare potrai anche sceglierlo.</p>
+      ? `<div class="card">${deckRow}<p class="note">Metti i giocatori <b>nell'ordine di gioco</b> (usa ↑ ↓). Ad ogni round il mazziere cambia; prima di cominciare potrai anche sceglierlo.</p>
           <div class="actions"><button class="primary" data-act="start" ${v.members.length < 2 ? 'disabled' : ''}>Inizia partita (${v.members.length} giocatori)</button></div>
           <div class="actions"><button class="secondary" data-act="load">Carica partita salvata</button><button class="secondary" data-act="fromScoresOpen" ${v.members.length < 2 ? 'disabled' : ''}>Riprendi da punteggi</button></div>
           <div class="actions"><button class="danger ${app.armed === 'close' ? 'armed' : ''}" data-act="close">${app.armed === 'close' ? 'Tocca ancora per chiudere' : 'Chiudi stanza'}</button></div></div>`
       : `<div class="card"><p class="note">In attesa che chi ha creato la stanza inizi la partita…</p><div class="actions"><button class="secondary" data-act="leave">Esci</button></div></div>`;
-    return `${claimBanner(v)}<div class="card"><h2>Stanza di ${esc(hostName(v))}</h2><div class="list">${rows}</div></div>${mine.length ? addBox : ''}${hostPart}`;
+    return `${claimBanner(v)}${v.isHost ? '' : deckRow}<div class="card"><h2>Stanza di ${esc(hostName(v))}</h2><div class="list">${rows}</div></div>${mine.length ? addBox : ''}${hostPart}`;
   }
 
   // Modulo "riprendi da punteggi": ultimo round finito + totale di ogni giocatore (nell'ordine della lobby).
   function fromScoresScreen(v) {
-    const total = Core.roundsFor(v.members.length).length;
+    const total = Core.roundsFor(v.members.length, v.deck).length;
     const scores = app.draft.scores || {};
     const rows = v.members.map((m) => `<div class="item"><label for="score-${m.id}" style="margin:0;font-weight:800;font-size:16px;color:inherit">${esc(m.name)}</label>
         <input type="number" id="score-${m.id}" data-draft="score:${m.id}" inputmode="numeric" step="1" placeholder="0" value="${esc(scores[m.id] ?? '')}" style="width:110px"></div>`).join('');
@@ -329,7 +345,7 @@
     const header = `<div class="card"><div class="roundHead">
         <div><div class="muted tiny">ROUND</div><div class="big">${finished ? 'Fine' : `${g.roundIndex + 1} / ${g.rounds.length}`}</div></div>
         ${finished ? '' : `<div><div class="muted tiny">CARTE A TESTA</div><div class="big">${d.handSize}</div></div>`}
-      </div>${who}</div>`;
+      </div>${who}${g.deck !== 40 ? `<div class="note" style="margin-top:8px">Mazzo ridotto (prova): ${g.deck} carte</div>` : ''}</div>`;
     return `${header}${finished ? finishedCard(v, g) : phaseCard(v, g, d)}`;
   }
 
@@ -357,12 +373,14 @@
       case 'play': {
         const order = d.order.map((idx) => `<div class="item ${canAct(g.players[idx].id) ? 'me' : ''}"><span>${esc(g.players[idx].name)}${idx === d.dealer ? ' <span class="muted tiny">mazziere</span>' : ''}</span><strong>${g.bets[idx]}</strong></div>`).join('');
         const seated = v.isHost || mineOf(v).length > 0;
-        const back = seated ? '<button class="secondary" data-act="undoBet">Cambia le puntate</button>' : '';
-        return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:16px">
+        const back = seated ? '<button class="secondary" data-act="undoBet">Cambia le chiamate</button>' : '';
+        const dc = dealerControl(v, g, d);
+        return `${dc.warn}<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:16px">
             <div><div class="stepTitle">Giocate</div><p class="stepSub">Ora giocate il round.</p></div>
             <div class="big ${d.balance >= 0 ? 'deltaPos' : 'deltaNeg'}" style="font-size:40px">${d.balance > 0 ? '+' : ''}${d.balance}</div></div>
           <div class="list">${order}</div>
-          <div class="actions">${back}${v.isHost ? '<button class="primary" data-act="endPlay">Finito — segna le mani prese</button>' : '<p class="note">Quando avete finito, chi ha creato la stanza passa alle mani prese.</p>'}</div></div>`;
+          <div class="sumBox">Totale chiamate: <b>${d.sumBets}</b> / ${d.handSize}</div>
+          <div class="actions">${back}${dc.can ? '<button class="primary" data-act="endPlay">Finito — segna le prese</button>' : `<p class="note">Il round lo chiude ${esc(dc.dp.name)}, il mazziere.</p>`}</div></div>`;
       }
 
       case 'taken':
@@ -372,80 +390,70 @@
     return '';
   }
 
-  // Puntate: ognuno sceglie la sua, in qualsiasi ordine. Il mazziere per ultimo. Si va avanti quando hanno scelto tutti.
+  // Una riga per giocatore con i numeri direttamente sotto il nome: modificabili solo i miei, gli altri si vedono.
+  function playerRows(v, g, d, { kind, values, canEdit, extra }) {
+    return d.order.map((idx) => {
+      const p = g.players[idx];
+      const val = values[idx];
+      const mine = canAct(p.id);
+      const edit = mine && canEdit(idx);
+      const head = `<div class="prHead"><span class="name">${esc(p.name)}${idx === d.dealer ? ' <span class="muted tiny">mazziere</span>' : ''}</span>${extra(idx, val)}</div>`;
+      const grid = edit
+        ? numberGrid(d.handSize, { selected: val, forbidden: kind === 'bet' && idx === d.dealer ? d.forbiddenBet : null, action: kind === 'bet' ? 'bet' : 'setTaken', player: p.id })
+        : '';
+      return `<div class="item col ${mine ? 'me' : ''}">${head}${grid}</div>`;
+    }).join('');
+  }
+
   function bettingCard(v, g, d) {
     const n = g.players.length;
     const chosen = g.bets.filter((x) => x !== null).length;
     const dealerP = g.players[d.dealer];
-    const selectable = (idx) => idx !== d.dealer || d.dealerReady;
-    const idxOfId = (id) => g.players.findIndex((p) => p.id === id);
-    let sel = app.betFor && canAct(app.betFor) && idxOfId(app.betFor) >= 0 && selectable(idxOfId(app.betFor)) ? app.betFor : null;
-    if (!sel) {
-      const firstMine = d.order.find((idx) => mineOf(v).includes(g.players[idx].id) && g.bets[idx] === null && selectable(idx));
-      sel = firstMine === undefined ? null : g.players[firstMine].id;
-    }
-    const selIdx = sel ? idxOfId(sel) : -1;
-    const rows = d.order.map((idx) => {
-      const p = g.players[idx];
-      const b = g.bets[idx];
-      const tappable = canAct(p.id) && selectable(idx);
-      const val = b !== null ? `<strong>${b}</strong>` : idx === d.dealer && !d.dealerReady ? '<span class="muted tiny">per ultimo</span>' : '<span class="muted">…</span>';
-      return `<div class="item ${p.id === sel ? 'sel' : ''} ${canAct(p.id) ? 'me' : ''} ${tappable ? 'tap' : ''}" ${tappable ? `data-act="pickBet" data-player="${p.id}"` : ''}>
-        <span>${esc(p.name)}${idx === d.dealer ? ' <span class="muted tiny">mazziere</span>' : ''}</span>${val}</div>`;
-    }).join('');
+    const rows = playerRows(v, g, d, {
+      kind: 'bet', values: g.bets,
+      canEdit: (idx) => idx !== d.dealer || d.dealerReady,
+      extra: (idx, val) => val !== null ? `<strong>${val}</strong>` : idx === d.dealer && !d.dealerReady ? '<span class="muted tiny">per ultimo</span>' : '<span class="muted">…</span>',
+    });
     const warn = d.forbiddenBet !== null
       ? `<br><span class="tiny">Il mazziere (${esc(dealerP.name)}) non può dire ${d.forbiddenBet}, perché la somma farebbe ${d.handSize}.</span>`
       : !d.dealerReady ? `<br><span class="tiny">Il mazziere (${esc(dealerP.name)}) sceglie per ultimo, quando hanno scelto gli altri.</span>` : '';
     const sumInfo = `<div class="sumBox">Somma puntate: <b class="${d.sumBets === d.handSize ? 'sumBad' : 'sumGood'}">${d.sumBets}</b> / ${d.handSize}${warn}</div>`;
-    let grid;
-    if (selIdx >= 0) {
-      const own = mineOf(v).length <= 1 && mineOf(v).includes(sel);
-      grid = `<p class="stepSub" style="margin-top:12px">${own ? 'Quante mani punti?' : `Puntata di <b>${esc(g.players[selIdx].name)}</b>:`}</p>${numberGrid(d.handSize, { selected: g.bets[selIdx], forbidden: selIdx === d.dealer ? d.forbiddenBet : null, action: 'bet', player: sel })}`;
-    } else if (mineOf(v).length && !v.isHost) {
-      grid = `<p class="note" style="margin-top:12px">Hai scelto. Aspetta gli altri (${n - chosen} ${n - chosen === 1 ? 'manca' : 'mancano'}). Per cambiare tocca il tuo nome.</p>`;
-    } else if (v.isHost) {
-      grid = '<p class="note" style="margin-top:12px">Tocca un nome per inserire tu la puntata al posto suo.</p>';
-    } else {
-      grid = '<p class="note" style="margin-top:12px">Aspetta che i giocatori scelgano le loro puntate.</p>';
-    }
-    return `<div class="card"><div class="stepTitle">Quante mani punti?</div>
-      <p class="stepSub">Ognuno sceglie la sua, in qualsiasi ordine. Si va avanti quando hanno scelto tutti.</p>
+    const spect = mineOf(v).length || v.isHost ? '' : '<p class="note">Stai guardando: aspetta che i giocatori scelgano.</p>';
+    return `<div class="card"><div class="stepTitle">Chiamate</div>
+      <p class="stepSub">Ognuno sceglie la sua, in qualsiasi ordine. Si va avanti quando hanno scelto tutti (${chosen}/${n}). Per cambiare, tocca un altro numero.</p>
       <div class="progress"><div style="width:${Math.max(6, (chosen / n) * 100)}%"></div></div>
-      <div class="list">${rows}</div>${sumInfo}${grid}</div>`;
+      <div class="list">${rows}</div>${sumInfo}${spect}</div>`;
+  }
+
+  // Avviso se nessun telefono collegato controlla il mazziere (che e' chi fa avanzare il round).
+  function dealerControl(v, g, d) {
+    const dp = g.players[d.dealer];
+    const can = canAct(dp.id);
+    const warn = unattended(v, dp.id) && !v.isHost
+      ? `<div class="banner bad">⚠️ Nessun dispositivo sta controllando il mazziere (${esc(dp.name)}). Chi è ${esc(dp.name)} tocchi il suo nome in alto per prenderlo.</div>`
+      : unattended(v, dp.id) && v.isHost ? `<div class="banner">Nessun telefono controlla il mazziere (${esc(dp.name)}): vai avanti tu da host.</div>` : '';
+    return { can, warn, dp };
   }
 
   function takenCard(v, g, d) {
     const review = g.phase === 'review';
-    const idxOfId = (id) => g.players.findIndex((p) => p.id === id);
-    // chi sto modificando: la riga toccata, altrimenti il primo dei miei che non ha ancora inserito
-    let sel = app.takenFor && canAct(app.takenFor) ? app.takenFor : null;
-    if (!sel && !review) {
-      const firstMine = d.order.find((idx) => mineOf(v).includes(g.players[idx].id) && g.taken[idx] === null);
-      sel = firstMine === undefined ? null : g.players[firstMine].id;
-    }
-    const selIdx = sel ? idxOfId(sel) : -1;
-    const rows = d.order.map((idx) => {
-      const p = g.players[idx];
-      const t = g.taken[idx];
-      const delta = review ? Core.scoreFor(g.bets[idx], t, d.multiplier) : null;
-      const cls = delta === null ? '' : delta > 0 ? 'deltaPos' : delta < 0 ? 'deltaNeg' : 'deltaZero';
-      const tappable = canAct(p.id);
-      return `<div class="item ${p.id === sel ? 'sel' : ''} ${canAct(p.id) ? 'me' : ''} ${tappable ? 'tap' : ''}" ${tappable ? `data-act="pickTaken" data-player="${p.id}"` : ''}>
-        <span>${esc(p.name)} <span class="muted tiny">punta ${g.bets[idx]}</span></span>
-        <span>${t === null ? '<span class="muted">—</span>' : `<strong>${t}</strong>`}${delta === null ? '' : ` <span class="${cls}">${delta >= 0 ? '+' : ''}${delta}</span> <span class="muted tiny">→ ${p.score + delta}</span>`}</span></div>`;
-    }).join('');
+    const rows = playerRows(v, g, d, {
+      kind: 'taken', values: g.taken, canEdit: () => true,
+      extra: (idx, t) => {
+        const delta = review ? Core.scoreFor(g.bets[idx], t, d.multiplier) : null;
+        const cls = delta === null ? '' : delta > 0 ? 'deltaPos' : delta < 0 ? 'deltaNeg' : 'deltaZero';
+        return `<span><span class="muted tiny">chiamata ${g.bets[idx]}</span> ${t === null ? '<span class="muted">—</span>' : `<strong>${t}</strong>`}${delta === null ? '' : ` <span class="${cls}">${delta >= 0 ? '+' : ''}${delta}</span>`}</span>`;
+      },
+    });
     const all = g.taken.every((x) => x !== null);
     const ok = d.sumTaken === d.handSize;
-    const sumBox = `<div class="sumBox">Mani prese in totale: <b class="${ok ? 'sumGood' : all ? 'sumBad' : 'sumWarn'}">${d.sumTaken}</b> / ${d.handSize}
+    const sumBox = `<div class="sumBox">Prese in totale: <b class="${ok ? 'sumGood' : all ? 'sumBad' : 'sumWarn'}">${d.sumTaken}</b> / ${d.handSize}
       ${all && !ok ? '<br><span class="tiny">La somma non torna: controllate i numeri e correggete.</span>' : ''}</div>`;
-    const own = mineOf(v).length <= 1 && mineOf(v).includes(sel);
-    const grid = selIdx >= 0
-      ? `<p class="stepSub">${own ? 'Quante mani hai preso?' : `Mani prese da <b>${esc(g.players[selIdx].name)}</b>:`}</p>${numberGrid(d.handSize, { selected: g.taken[selIdx], action: 'setTaken', player: sel })}`
-      : `<p class="note">${v.isHost ? 'Tocca un nome per inserire o correggere le mani prese.' : mineOf(v).length ? 'Hai inserito le tue. Per correggere tocca il tuo nome.' : 'Aspetta che i giocatori inseriscano le loro mani prese.'}</p>`;
-    return `<div class="card"><div class="stepTitle">${review ? 'Controlla il round' : 'Mani prese'}</div>
-      <p class="stepSub">${review ? 'Se tutto è giusto, chi ha creato la stanza applica i punteggi. Per correggere tocca un nome.' : 'Ognuno inserisce le sue, in qualsiasi ordine.'}</p>
-      <div class="list">${rows}</div>${sumBox}${grid}
-      ${review ? `<div class="actions">${v.isHost ? '<button class="primary" data-act="apply">Applica punteggi del round</button>' : '<p class="note">In attesa che chi ha creato la stanza applichi i punteggi.</p>'}</div>` : ''}</div>`;
+    const dc = dealerControl(v, g, d);
+    return `${review ? dc.warn : ''}<div class="card"><div class="stepTitle">${review ? 'Controlla il round' : 'Prese'}</div>
+      <p class="stepSub">${review ? 'Se tutto è giusto, il mazziere applica i punteggi. Per correggere tocca un altro numero.' : 'Ognuno inserisce le sue, in qualsiasi ordine.'}</p>
+      <div class="list">${rows}</div>${sumBox}
+      ${review ? `<div class="actions">${dc.can ? '<button class="primary" data-act="apply">Applica punteggi</button>' : `<p class="note">Il mazziere (${esc(dc.dp.name)}) applica i punteggi.</p>`}</div>` : ''}</div>`;
   }
 
   // Scelta di mazziere e ordine a mano (solo host, tra un round e l'altro): i punti restano agli stessi giocatori.
@@ -474,10 +482,12 @@
     const st = Core.standings(g);
     const rows = st.map((p) => {
       const m = v.members.find((x) => x.id === p.id);
+      const lastH = g.history[g.history.length - 1];
+      const last = lastH ? lastH.changes.find((c) => c.playerId === p.id) : null;
       const dot = m ? (m.hasPhone ? `<span class="dot ${m.connected ? 'on' : 'off'}"></span>` : '<span class="dot"></span>') : '';
       return `<div class="item ${canAct(p.id) && !v.isHost ? 'me' : mineOf(v).includes(p.id) ? 'me' : ''}"><div><div class="name">${dot}${p.rank}. ${esc(p.name)}</div>
         <div class="stats"><span class="deltaPos">${p.wins} vittorie</span><span class="deltaNeg">${p.losses} perdite</span></div></div>
-        <div class="score">${p.score}</div></div>`;
+        <div class="scoreBox">${last ? `<div class="lastDelta ${last.delta > 0 ? 'deltaPos' : last.delta < 0 ? 'deltaNeg' : 'deltaZero'}">${last.delta > 0 ? '+' : ''}${last.delta} ultimo round</div>` : ''}<div class="score">${p.score} <span class="tiny muted">punti</span></div></div></div>`;
     }).join('');
     const done = g.roundIndex; // round finiti (compresi quelli da cui si e' ripresa la partita)
     const saveLabel = done ? `Salva (fino al round ${done} finito)` : 'Salva (nessun round ancora finito)';
@@ -526,6 +536,7 @@
     up(d) { roomCmd({ t: 'lobby', op: 'move', id: d.id, dir: -1 }); },
     down(d) { roomCmd({ t: 'lobby', op: 'move', id: d.id, dir: 1 }); },
     remove(d) { roomCmd({ t: 'lobby', op: 'remove', id: d.id }); },
+    dealer(d) { roomCmd({ t: 'lobby', op: 'dealer', id: d.id }); },
     removeLocal(d) { app.client.removeLocal(d.id); },
     addMember() {
       const name = (app.draft.newName || '').trim();
@@ -539,11 +550,12 @@
       if (text === null) return;
       try {
         const data = Core.importText(text);
-        roomCmd({ t: 'load', names: data.names, state: data.state });
+        roomCmd({ t: 'load', names: data.names, state: data.state, deck: data.deck });
       } catch (e) {
         toast('Impossibile caricare il file: il formato non è valido.');
       }
     },
+    deck(d) { roomCmd({ t: 'lobby', op: 'deck', value: Number(d.value) }); },
     fromScoresOpen() { app.fromScores = true; render(); },
     fromScoresClose() { app.fromScores = false; render(); },
     fromScoresGo() {
