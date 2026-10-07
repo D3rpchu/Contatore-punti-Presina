@@ -13,7 +13,7 @@
  */
 (function () {
   'use strict';
-  if (window.AndroidNearby || typeof BroadcastChannel === 'undefined') return;
+  if (window.AndroidNearby || window.Net || typeof BroadcastChannel === 'undefined') return;
 
   const myId = 'b' + Math.random().toString(36).slice(2, 8);
   const ch = new BroadcastChannel('presina-demo');

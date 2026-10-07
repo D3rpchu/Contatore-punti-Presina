@@ -234,6 +234,13 @@
 
   /* ---------------- schermate ---------------- */
   function homeScreen() {
+    if (Net.kind === 'ws') {
+      return `<div class="card"><h1>Presina</h1><p class="sub">Segnapunti</p>
+        <label for="name">Il tuo nome</label>
+        <input type="text" id="name" maxlength="24" autocomplete="off" value="${esc(app.draft.name ?? app.name)}">
+        <div class="actions"><button class="primary" data-act="join">Entra nella stanza</button></div>
+        <p class="note" style="margin-top:14px">Sei collegato dal browser al telefono che ha creato la stanza. Resta sulla stessa rete Wi-Fi.</p></div>`;
+    }
     const demo = Net.kind === 'broadcast' ? '<div class="banner">Modalità prova nel browser: le finestre di questo computer fanno da telefoni.</div>' : '';
     return `${demo}<div class="card"><h1>Presina</h1><p class="sub">Segnapunti per più telefoni</p>
       <label for="name">Il tuo nome</label>
@@ -261,6 +268,26 @@
     if (!free.length) return '<div class="banner">Stai solo guardando: tutti i posti sono occupati.</div>';
     return `<div class="banner">Stai solo guardando. Se uno di questi nomi è il tuo, toccalo:
       <div class="list" style="margin-top:8px">${free.map((m) => `<div class="item"><span class="name">${esc(m.name)}</span><button class="primary mini" data-act="claim" data-id="${m.id}">Sono io</button></div>`).join('')}</div></div>`;
+  }
+
+  // Link e QR per entrare da browser (iPhone o qualsiasi telefono) sulla stessa rete Wi-Fi / hotspot.
+  function inviteCard() {
+    if (!window.AndroidNearby || !window.AndroidNearby.getLinks || typeof qrcode !== 'function') return '';
+    let links = [];
+    try { links = JSON.parse(window.AndroidNearby.getLinks() || '[]'); } catch (e) { links = []; }
+    if (!links.length) {
+      return `<div class="card"><h2>Invita da browser</h2><p class="note">Per invitare con un link (anche iPhone) collega questo telefono al Wi-Fi, oppure attiva l'hotspot, poi riapri questa schermata.</p></div>`;
+    }
+    const idx = Math.min(app.linkIdx || 0, links.length - 1);
+    const url = links[idx];
+    let svg = '';
+    try { const q = qrcode(0, 'M'); q.addData(url); q.make(); svg = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } catch (e) { svg = ''; }
+    const more = links.length > 1 ? `<div class="actions"><button class="secondary mini" data-act="nextLink">Altro indirizzo (${idx + 1}/${links.length})</button></div>` : '';
+    return `<div class="card"><h2>Invita da browser</h2>
+      <p class="note">Chi inquadra il QR o apre il link entra dal browser, senza installare l'app. Deve stare sullo stesso Wi-Fi o collegato all'hotspot di questo telefono.</p>
+      <div class="qr">${svg}</div>
+      <div class="sumBox" style="word-break:break-all"><b>${esc(url)}</b></div>
+      <div class="actions"><button class="secondary" data-act="copyLink" data-url="${esc(url)}">Copia link</button><button class="secondary" data-act="shareLink" data-url="${esc(url)}">Condividi</button></div>${more}</div>`;
   }
 
   function lobbyScreen(v) {
@@ -293,7 +320,7 @@
           <div class="actions"><button class="secondary" data-act="load">Carica partita salvata</button><button class="secondary" data-act="fromScoresOpen" ${v.members.length < 2 ? 'disabled' : ''}>Riprendi da punteggi</button></div>
           <div class="actions"><button class="danger ${app.armed === 'close' ? 'armed' : ''}" data-act="close">${app.armed === 'close' ? 'Tocca ancora per chiudere' : 'Chiudi stanza'}</button></div></div>`
       : `<div class="card"><p class="note">In attesa che chi ha creato la stanza inizi la partita…</p><div class="actions"><button class="secondary" data-act="leave">Esci</button></div></div>`;
-    return `${claimBanner(v)}${v.isHost ? '' : deckRow}<div class="card"><h2>Stanza di ${esc(hostName(v))}</h2><div class="list">${rows}</div></div>${mine.length ? addBox : ''}${hostPart}`;
+    return `${claimBanner(v)}${v.isHost ? '' : deckRow}${v.isHost ? inviteCard() : ''}<div class="card"><h2>Stanza di ${esc(hostName(v))}</h2><div class="list">${rows}</div></div>${mine.length ? addBox : ''}${hostPart}`;
   }
 
   // Modulo "riprendi da punteggi": ultimo round finito + totale di ogni giocatore (nell'ordine della lobby).
@@ -526,6 +553,16 @@
     join() {
       if (!saveName()) return;
       startScanning();
+    },
+    nextLink() { app.linkIdx = (app.linkIdx || 0) + 1; render(); },
+    copyLink(d) {
+      const done = () => toast('Link copiato.');
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(d.url).then(done, () => toast(d.url));
+      else toast(d.url);
+    },
+    shareLink(d) {
+      if (window.AndroidNearby && window.AndroidNearby.shareText) window.AndroidNearby.shareText(d.url);
+      else handlers.copyLink(d);
     },
     joinRoom(d) { connectTo({ id: d.id, name: (app.hosts.find((h) => h.id === d.id) || {}).name || '' }); },
     leave() { leave(); },

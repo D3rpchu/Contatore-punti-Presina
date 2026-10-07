@@ -35,11 +35,23 @@ In alternativa collega un telefono col cavo (Opzioni sviluppatore → Debug USB)
 1. Tutti: Bluetooth e posizione accesi, telefoni vicini. Alla prima volta l'app chiede dei permessi: **consentili**.
 2. Chi fa da host: scrive il suo nome → **Crea una stanza**.
 3. Gli altri: scrivono il loro nome → **Unisciti a una stanza** → **Entra** sulla stanza trovata.
-4. L'host mette i giocatori **nell'ordine di gioco** (↑ ↓), può aggiungere chi non ha il telefono e preme **Inizia partita**.
-5. Ogni round: il mazziere conferma di aver distribuito → ognuno dichiara a turno quante mani punta → si gioca →
-   l'host passa alle mani prese → ognuno inserisce le sue → l'host applica i punteggi.
-6. **Salva** crea un file `.txt` (stesso formato di prima). **Carica partita salvata** (nella lobby) lo riprende:
-   i telefoni già entrati vengono abbinati per nome, gli altri nomi restano posti liberi da prendere con «Sono io».
+3b. **Per provare in fretta**: in lobby l'host sceglie le **carte del mazzo** (40 = partita normale; 8 = pochissimi round).
+   Il mazzo ridotto resta nel file salvato (riga `@deck`) e lo vedono tutti i telefoni.
+4. Ognuno può aggiungere **altre persone che giocano dallo stesso telefono** (campo «Aggiungi un'altra persona…»).
+   L'host mette i giocatori **nell'ordine di gioco** (↑ ↓) e preme **Inizia partita**.
+5. Lo schermo ha tre schede in basso: **Classifica**, **Partita**, **Storico**. A ogni cambiamento si torna in cima.
+6. Ogni round: il mazziere conferma di aver distribuito → **ognuno sceglie la sua chiamata quando vuole, in qualsiasi
+   ordine** (anche più persone dallo stesso telefono); il mazziere sceglie per ultimo e non può far tornare la somma al
+   numero di carte; si va avanti solo quando hanno scelto tutti → si gioca → l'host passa alle mani prese → ognuno
+   inserisce le sue → l'host applica i punteggi.
+7. **Mazziere e ordine**: tra un round e l'altro l'host può toccare **Cambia mazziere o ordine** (utile se vi siete
+   seduti in modo diverso). I punti restano agli stessi giocatori.
+8. **Salva** (scheda Classifica) crea un file `.txt` con i **soli round finiti**: un round a metà non viene salvato.
+   Dalla lobby l'host ha due modi per riprendere:
+   - **Carica partita salvata**: legge il file; i telefoni già entrati vengono abbinati per nome, gli altri nomi restano
+     posti liberi da prendere con «Sono io».
+   - **Riprendi da punteggi**: si scrive solo l'**ultimo round finito** e il **totale di ogni giocatore** (anche negativo);
+     lo storico riparte da lì. Nel file salvato questo punto di partenza è una riga `@base`.
 
 L'host può inserire i numeri al posto di chiunque (utile per chi non ha il telefono o ha sbagliato).
 Se un telefono perde il collegamento, riprova da solo a rientrare e ritrova il suo posto.
@@ -56,8 +68,21 @@ Se un telefono perde il collegamento, riprova da solo a rientrare e ritrova il s
 ## Test
 ```
 cd tests
-node --test            # regole + stanza (non serve altro)
+node --test presina-core.test.js   # regole + stanza (non serve altro)
 node --test ui.test.js # interfaccia con più "telefoni" (serve playwright + Chromium)
 ```
 Per provare l'interfaccia a mano nel browser: servi la cartella `web/` (per esempio `npx http-server web`) e apri più
 schede dello stesso browser: ogni scheda è un telefono.
+
+## Invito da browser (link e QR)
+
+Chi crea la stanza nell'app Android apre anche un piccolo server: nella lobby compare «Invita da browser»
+con un QR e un link (`http://<indirizzo>:8080/?join`). Chiunque lo apra da un browser (anche iPhone) entra
+nella stanza e gioca come gli altri. Condizioni:
+
+- i telefoni devono stare sulla stessa rete Wi-Fi, oppure collegati all'hotspot del telefono che ha creato la stanza;
+- il telefono che ha creato la stanza deve restare con l'app aperta (c'è una notifica fissa che la tiene attiva);
+- i telefoni con l'app continuano a collegarsi col Bluetooth, i due modi si possono mischiare.
+
+Il server è in `android/.../WebServer.kt`, il trasporto del browser in `web/transport-ws.js`.
+Prova senza telefono: `tests/ws.test.js`.

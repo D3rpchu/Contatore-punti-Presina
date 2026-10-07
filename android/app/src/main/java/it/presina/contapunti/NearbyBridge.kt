@@ -20,7 +20,12 @@ import com.google.android.gms.nearby.connection.Payload
 import com.google.android.gms.nearby.connection.PayloadCallback
 import com.google.android.gms.nearby.connection.PayloadTransferUpdate
 import com.google.android.gms.nearby.connection.Strategy
+import org.json.JSONArray
 import org.json.JSONObject
+import android.content.Intent
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.util.Collections
 
 /**
  * Ponte tra l'interfaccia web (transport-android.js) e Google Nearby Connections.
@@ -45,6 +50,24 @@ class NearbyBridge(
     private val connected = mutableSetOf<String>()
     private val incoming = mutableMapOf<String, Boolean>()
     private var afterPermissions: (() -> Unit)? = null
+    @Volatile private var roomName = ""
+
+    // Server per i browser: ogni browser collegato appare alla stanza come un telefono (id "ws:1", "ws:2"...).
+    private val web = WebServer(
+        activity.assets,
+        { roomName },
+        object : WebServer.Listener {
+            override fun onOpen(id: String) {
+                emit("connected", JSONObject().put("id", id).put("incoming", true))
+            }
+            override fun onText(id: String, text: String) {
+                emit("message", JSONObject().put("id", id).put("data", text))
+            }
+            override fun onClose(id: String) {
+                emit("disconnected", JSONObject().put("id", id))
+            }
+        },
+    )
 
     /* ---------------- Kotlin -> JavaScript ---------------- */
 
@@ -157,7 +180,14 @@ class NearbyBridge(
 
     @JavascriptInterface
     fun startHosting(name: String) {
+        roomName = name
+        val serverOk = web.start() // fuori dal thread dell'interfaccia: apre una porta di rete
         activity.runOnUiThread {
+            if (serverOk) {
+                try {
+                    activity.startForegroundService(Intent(activity, KeepAliveService::class.java))
+                } catch (e: Exception) { /* senza notifica: l'app funziona lo stesso finche' resta aperta */ }
+            }
             withPermissions {
                 client.stopAdvertising()
                 val options = AdvertisingOptions.Builder().setStrategy(strategy).build()
@@ -169,7 +199,9 @@ class NearbyBridge(
 
     @JavascriptInterface
     fun stopHosting() {
+        web.stop()
         activity.runOnUiThread {
+            activity.stopService(Intent(activity, KeepAliveService::class.java))
             client.stopAdvertising()
             client.stopAllEndpoints()
             connected.clear()
@@ -210,6 +242,10 @@ class NearbyBridge(
 
     @JavascriptInterface
     fun send(endpointId: String, json: String) {
+        if (endpointId.startsWith("ws:")) {
+            web.send(endpointId, json)
+            return
+        }
         val bytes = json.toByteArray(Charsets.UTF_8)
         if (bytes.size > MAX_BYTES) {
             error("Messaggio troppo grande (${bytes.size} byte).")
@@ -226,6 +262,38 @@ class NearbyBridge(
         }
     }
 
+    /** Indirizzi con cui i browser possono entrare (JSON: ["http://192.168.1.5:8080/?join", ...]). */
+    @JavascriptInterface
+    fun getLinks(): String {
+        val links = JSONArray()
+        if (!web.running) return links.toString()
+        try {
+            val found = mutableListOf<Pair<Boolean, String>>()
+            for (nif in Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!nif.isUp || nif.isLoopback) continue
+                val wifiLike = nif.name.startsWith("wlan") || nif.name.startsWith("ap") || nif.name.startsWith("swlan")
+                for (addr in Collections.list(nif.inetAddresses)) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        found += Pair(wifiLike, "http://${addr.hostAddress}:${web.port}/?join")
+                    }
+                }
+            }
+            for ((_, url) in found.sortedBy { if (it.first) 0 else 1 }) links.put(url)
+        } catch (e: Exception) { /* nessuna rete */ }
+        return links.toString()
+    }
+
+    @JavascriptInterface
+    fun shareText(text: String) {
+        activity.runOnUiThread {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            activity.startActivity(Intent.createChooser(send, "Invita a Presina"))
+        }
+    }
+
     @JavascriptInterface
     fun saveText(filename: String, text: String) {
         activity.runOnUiThread { activity.createDocument(filename, text) }
@@ -238,6 +306,8 @@ class NearbyBridge(
 
     /** Chiamato quando l'app viene chiusa. */
     fun shutdown() {
+        web.stop()
+        activity.stopService(Intent(activity, KeepAliveService::class.java))
         client.stopAdvertising()
         client.stopDiscovery()
         client.stopAllEndpoints()
