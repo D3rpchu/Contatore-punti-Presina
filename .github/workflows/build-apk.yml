@@ -23,3 +23,10 @@ jobs:
         with:
           name: presina-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Rinomina l'APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk PPresina.apk
+      - name: Salva l'APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Presina-apk
+          path: Presina.apk
