@@ -270,6 +270,9 @@ test('interfaccia: mazzo ridotto per provare (scelta in lobby, meno round)', asy
     const gino = await t.join('Gino', 'Pino');
     const tino = await t.join('Tino', 'Pino');
     await host.waitForSelector('.item:has-text("Tino")');
+    // il numero di carte e' nascosto dietro il tasto Debug
+    assert.equal(await host.locator('[data-act=deck]').count(), 0);
+    await host.click('[data-act=debug]');
     // di base: mazzo da 40 (3 giocatori -> 26 round); le scelte piu' piccole dei giocatori sono disattivate
     await host.waitForSelector('text=26 round');
     assert.equal(await host.locator('[data-act=deck][data-value="8"]').isDisabled(), false);

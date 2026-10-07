@@ -26,7 +26,7 @@ In alternativa collega un telefono col cavo (Opzioni sviluppatore → Debug USB)
 ### Strada B — GitHub (nessun programma da installare)
 1. Crea un repository su GitHub e caricaci tutta questa cartella.
 2. Vai nella scheda **Actions → Compila APK** e aspetta che finisca (qualche minuto).
-3. Apri l'esecuzione e scarica **presina-apk**: dentro c'è `app-debug.apk`. Installalo come sopra.
+3. Apri l'esecuzione e scarica **PPresina-apk**: dentro c'è `app-debug.apk`. Installalo come sopra.
 
 > Se la compilazione si ferma perché non trova `play-services-nearby:19.3.0`, apri `android/app/build.gradle.kts`
 > e metti la versione più recente indicata su [Maven](https://maven.google.com) (cerca *play-services-nearby*).

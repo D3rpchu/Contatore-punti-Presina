@@ -235,14 +235,14 @@
   /* ---------------- schermate ---------------- */
   function homeScreen() {
     if (Net.kind === 'ws') {
-      return `<div class="card"><h1>Presina</h1><p class="sub">Segnapunti</p>
+      return `<div class="card"><h1>PPresina</h1><p class="sub">Segnapunti</p>
         <label for="name">Il tuo nome</label>
         <input type="text" id="name" maxlength="24" autocomplete="off" value="${esc(app.draft.name ?? app.name)}">
         <div class="actions"><button class="primary" data-act="join">Entra nella stanza</button></div>
         <p class="note" style="margin-top:14px">Sei collegato dal browser al telefono che ha creato la stanza. Resta sulla stessa rete Wi-Fi.</p></div>`;
     }
     const demo = Net.kind === 'broadcast' ? '<div class="banner">Modalità prova nel browser: le finestre di questo computer fanno da telefoni.</div>' : '';
-    return `${demo}<div class="card"><h1>Presina</h1><p class="sub">Segnapunti per più telefoni</p>
+    return `${demo}<div class="card"><h1>PPresina</h1><p class="sub">Segnapunti per più telefoni</p>
       <label for="name">Il tuo nome</label>
       <input type="text" id="name" maxlength="24" autocomplete="off" value="${esc(app.draft.name ?? app.name)}">
       <div class="actions">
@@ -309,8 +309,11 @@
         <div class="row"><input type="text" id="newName" maxlength="24" autocomplete="off" value="${esc(app.draft.newName || '')}"><button class="secondary" data-act="addMember">Aggiungi</button></div>
         <p class="note" style="margin-top:10px">Ogni persona sceglierà la propria chiamata da questo telefono.</p></div>`;
     const nPl = v.members.length;
-    const deckRow = v.isHost
-      ? `<div class="sumBox"><div class="muted tiny">CARTE DEL MAZZO</div>
+    const debugBtn = v.isHost ? `<div class="actions"><button class="secondary mini" data-act="debug">${app.debug ? 'Nascondi debug' : 'Debug'}</button></div>` : '';
+    const deckRow = v.isHost && !app.debug
+      ? debugBtn
+      : v.isHost
+      ? `${debugBtn}<div class="sumBox"><div class="muted tiny">CARTE DEL MAZZO</div>
           <div class="actions" style="margin-top:8px">${[40, 20, 12, 8].map((c) => `<button class="${v.deck === c ? 'primary' : 'secondary'}" data-act="deck" data-value="${c}" ${c < nPl ? 'disabled' : ''}>${c}</button>`).join('')}</div>
           <p class="note" style="margin:8px 0 0">${nPl >= 2 ? `${Core.roundsFor(nPl, v.deck).length} round` : 'Servono almeno 2 giocatori'}${v.deck !== 40 ? ' — <b>mazzo ridotto, per provare</b>' : ' — partita normale'}</p></div>`
       : v.deck !== 40 ? `<div class="banner">Mazzo ridotto per provare: ${v.deck} carte.</div>` : '';
@@ -554,6 +557,7 @@
       if (!saveName()) return;
       startScanning();
     },
+    debug() { app.debug = !app.debug; render(); },
     nextLink() { app.linkIdx = (app.linkIdx || 0) + 1; render(); },
     copyLink(d) {
       const done = () => toast('Link copiato.');
