@@ -86,3 +86,20 @@ nella stanza e gioca come gli altri. Condizioni:
 
 Il server è in `android/.../WebServer.kt`, il trasporto del browser in `web/transport-ws.js`.
 Prova senza telefono: `tests/ws.test.js`.
+
+## Giocare con le carte nell'app
+
+Nella lobby, se ogni giocatore ha un telefono tutto suo (nessuna persona aggiunta su un telefono), l'host può
+attivare «Gioca con le carte nell'app». Ad ogni round l'app mescola il mazzo da briscola (40 carte) e dà a ognuno
+tante carte quante dice il round.
+
+- **Briscola:** una carta scelta tra quelle rimaste dopo la distribuzione. Se non ne restano (es. 4 giocatori a
+  10 carte) non c'è briscola e in ogni mano fa da briscola il seme della prima carta giocata.
+- **Chiamate:** come prima, in parallelo, col mazziere per ultimo; ognuno vede solo le proprie carte.
+- **Giocate:** a turno, a partire da chi segue il mazziere; poi apre chi ha preso l'ultima mano. Si deve rispondere al
+  seme della mano se si può. Prende la briscola più alta, altrimenti la carta più alta del seme di mano.
+- **Valore delle carte:** Asso, Tre, Re, Cavallo, Fante, 7, 6, 5, 4, 2 (dalla più alta).
+- **Prese:** si contano da sole; il mazziere applica i punteggi.
+
+**Ultimo round (una carta, punti doppi):** si gioca «a occhi chiusi». Ognuno vede le carte degli altri ma non
+la propria, e la gioca premendo «Gioca la tua carta». La mano del telefono non la riceve nemmeno: resta sull'host.
