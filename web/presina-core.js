@@ -47,6 +47,78 @@
   const clone = (x) => JSON.parse(JSON.stringify(x));
   const mod = (a, n) => ((a % n) + n) % n;
 
+  /* ---- Carte (modalita' "gioca nell'app"): mazzo da briscola da 40 ---- */
+  const SUITS = ['d', 'c', 's', 'b']; // denari, coppe, spade, bastoni
+  // dal piu' debole al piu' forte (ordine della briscola): 2 4 5 6 7 Fante Cavallo Re Tre Asso
+  const RANKS = ['2', '4', '5', '6', '7', 'F', 'Q', 'R', '3', 'A'];
+  const FULL_DECK = SUITS.flatMap((su) => RANKS.map((r) => su + r)); // es. 'dA' = asso di denari
+  const suitOf = (card) => card[0];
+  const strength = (card) => RANKS.indexOf(card.slice(1));
+
+  function makeRng(seed) {
+    let h = 1779033703;
+    const str = String(seed);
+    for (let i = 0; i < str.length; i++) {
+      h = Math.imul(h ^ str.charCodeAt(i), 3432918353);
+      h = (h << 13) | (h >>> 19);
+    }
+    let a = h >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function shuffle(arr, rnd) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
+  const emptyCards = () => ({ on: true, hands: {}, rest: [], trumpCard: null, trumpSuit: null, trick: [], lastTrick: null, leader: 0, trickNo: 0 });
+
+  // Carte che si possono giocare: se c'e' un seme di mano e ne hai, devi rispondere a quel seme.
+  function legalCards(trick, hand) {
+    if (!trick || !trick.length) return hand.slice();
+    const lead = suitOf(trick[0].card);
+    const same = hand.filter((c) => suitOf(c) === lead);
+    return same.length ? same : hand.slice();
+  }
+
+  // Vince la carta piu' alta della briscola se ne e' stata giocata almeno una; altrimenti la piu' alta del seme di mano.
+  // Se non c'e' una briscola (mazzo finito), il seme della prima carta di ogni mano fa da briscola.
+  function trickWinner(trick, trumpSuit) {
+    const lead = suitOf(trick[0].card);
+    const win = trumpSuit && trick.some((t) => suitOf(t.card) === trumpSuit) ? trumpSuit : lead;
+    let best = null;
+    for (const t of trick) if (suitOf(t.card) === win && (!best || strength(t.card) > strength(best.card))) best = t;
+    return best.player;
+  }
+
+  // Cio' che puo' vedere un telefono: le mani degli altri e il mazzo rimasto restano segreti.
+  function redactGame(game, seatIds) {
+    if (!game || !game.cards || !game.cards.on) return game;
+    const g = clone(game);
+    const c = g.cards;
+    c.handCounts = Object.fromEntries(Object.entries(game.cards.hands).map(([k, v]) => [k, v.length]));
+    const mine = {};
+    // Ultimo round (una carta a testa, punti doppi): si gioca "alla cieca", si vedono le carte degli altri e non la propria.
+    const blind = game.roundIndex === game.rounds.length - 1;
+    if (blind) {
+      for (const [id, h] of Object.entries(c.hands)) if (!(seatIds || []).includes(id)) mine[id] = h;
+      c.blind = true;
+    } else {
+      for (const id of seatIds || []) if (c.hands[id]) mine[id] = c.hands[id];
+    }
+    c.hands = mine;
+    delete c.rest;
+    return g;
+  }
+
   // Chi dichiara per primo nel round corrente: di base ruota di uno a ogni round;
   // `shift` serve a scegliere il mazziere a mano (es. dopo aver caricato una partita).
   function startIndex(s) {
@@ -60,7 +132,7 @@
   }
 
   // players: array di nomi oppure di {id, name}, nell'ordine di gioco.
-  function createGame(players, { deck = DECK_CARDS } = {}) {
+  function createGame(players, { deck = DECK_CARDS, cards = false } = {}) {
     const n = players.length;
     if (!Number.isInteger(n) || n < 2 || n > deck) {
       throw new Error(`Servono da 2 a ${deck} giocatori.`);
@@ -87,6 +159,7 @@
       bets: Array(n).fill(null), // puntate (indice = giocatore)
       taken: Array(n).fill(null), // mani prese davvero
       history: [],
+      cards: cards ? emptyCards() : null, // modalita' carte: mani, briscola, presa in corso
     };
   }
 
@@ -94,8 +167,8 @@
    * Partita ripresa "da fuori": si sa solo l'ultimo round giocato (0 = nessuno) e il totale di ogni giocatore.
    * players: [{id?, name, score}] nell'ordine di gioco. Lo storico parte da qui.
    */
-  function createGameFromTotals(players, lastRound, { deck = DECK_CARDS } = {}) {
-    const g = createGame(players, { deck });
+  function createGameFromTotals(players, lastRound, { deck = DECK_CARDS, cards = false } = {}) {
+    const g = createGame(players, { deck, cards });
     if (!Number.isInteger(lastRound) || lastRound < 0 || lastRound > g.rounds.length) throw new Error('round-non-valido');
     g.players.forEach((p, i) => {
       const sc = typeof players[i] === 'string' ? 0 : players[i].score === undefined ? 0 : players[i].score;
@@ -139,6 +212,8 @@
       sumTaken: sum(s.taken),
       balance: sumBets - rd.handSize, // il numero grande della schermata "Giocate"
       forbiddenBet,
+      // modalita' carte: di chi e' il turno di giocare una carta
+      turn: s.cards && s.cards.on && s.phase === 'play' ? (s.cards.leader + s.cards.trick.length) % n : null,
     };
   }
 
@@ -164,7 +239,7 @@
    * Azioni: startRound, bet{player,value}, undoBet, endPlay, setTaken{player,value}, applyRound,
    *         undoRound, setDealer{player}, setOrder{order:[id...]}
    */
-  function reduce(prev, action, actor) {
+  function reduce(prev, action, actor, seatsArg) {
     const fail = (error) => ({ ok: false, error });
     const isHost = actor === 'host';
     const mine = Array.isArray(actor) ? actor : [actor];
@@ -175,7 +250,11 @@
     const n = s.players.length;
     const d = derive(s);
     const idxOf = (id) => s.players.findIndex((p) => p.id === id);
-    const mayAct = (idx) => isHost || (idx >= 0 && mine.includes(s.players[idx].id));
+    const cardsOn = !!(s.cards && s.cards.on);
+    // Con le carte ognuno agisce solo per i posti del proprio telefono (anche l'host): le mani sono personali.
+    const strict = cardsOn && Array.isArray(seatsArg);
+    const mayAct = (idx) => (strict ? idx >= 0 && seatsArg.includes(s.players[idx].id) : isHost || (idx >= 0 && mine.includes(s.players[idx].id)));
+    const mayLead = (idx) => isHost || mayAct(idx); // mazziere (o host) per far avanzare il round
     const validValue = (v) => Number.isInteger(v) && v >= 0 && v <= d.handSize;
     const done = () => {
       s.version++;
@@ -185,7 +264,18 @@
     switch (action.type) {
       case 'startRound': {
         if (s.phase !== 'dealer') return fail('fase-sbagliata');
-        if (!mayAct(d.dealer)) return fail('non-consentito');
+        if (!mayLead(d.dealer)) return fail('non-consentito');
+        if (cardsOn) {
+          // si mescola tutto il mazzo e si distribuisce: tante carte a testa quante dice il round
+          const rnd = makeRng(action.seed !== undefined ? action.seed : 'v' + s.version + ':' + s.roundIndex);
+          const deck = shuffle(FULL_DECK.slice(), rnd);
+          const hs = d.handSize;
+          const hands = {};
+          s.players.forEach((p, i) => { hands[p.id] = deck.slice(i * hs, (i + 1) * hs); });
+          const rest = deck.slice(n * hs);
+          const trumpCard = rest.length ? rest[0] : null; // la briscola e' scelta tra le carte rimaste
+          s.cards = { on: true, hands, rest, trumpCard, trumpSuit: trumpCard ? suitOf(trumpCard) : null, trick: [], lastTrick: null, leader: d.order[0], trickNo: 0 };
+        }
         s.phase = 'betting';
         return done();
       }
@@ -204,7 +294,10 @@
           if (action.value === d.forbiddenBet) return fail('valore-vietato');
         }
         s.bets[idx] = action.value;
-        if (s.bets.every((x) => x !== null)) s.phase = 'play';
+        if (s.bets.every((x) => x !== null)) {
+          s.phase = 'play';
+          if (cardsOn) s.taken = Array(n).fill(0); // le prese si contano da sole
+        }
         return done();
       }
 
@@ -213,20 +306,55 @@
       case 'undoBet': {
         if (s.phase !== 'play') return fail('fase-sbagliata');
         if (!isHost && !mine.some((id) => idxOf(id) >= 0)) return fail('non-consentito');
+        if (cardsOn) {
+          if (s.cards.trick.length || s.cards.trickNo) return fail('gia-iniziato');
+          s.taken = Array(n).fill(null);
+        }
         s.bets[d.dealer] = null;
         s.phase = 'betting';
         return done();
       }
 
+      // Gioca una carta (solo modalita' carte): a turno, rispondendo al seme di mano se si puo'.
+      // Quando tutti hanno giocato, la presa va a chi vince e questo gioca per primo nella presa dopo.
+      case 'playCard': {
+        if (!cardsOn) return fail('azione-sconosciuta');
+        if (s.phase !== 'play') return fail('fase-sbagliata');
+        const idx = idxOf(action.player);
+        if (idx < 0) return fail('giocatore-sconosciuto');
+        if (!mayAct(idx)) return fail('non-consentito');
+        const c = s.cards;
+        if (idx !== (c.leader + c.trick.length) % n) return fail('non-e-il-tuo-turno');
+        const hand = c.hands[action.player] || [];
+        // con una sola carta in mano non serve dire quale (nell'ultimo round non la si vede)
+        const card = action.card === undefined && hand.length === 1 ? hand[0] : action.card;
+        if (!hand.includes(card)) return fail('carta-non-in-mano');
+        if (!legalCards(c.trick, hand).includes(card)) return fail('devi-rispondere-al-seme');
+        c.hands[action.player] = hand.filter((x) => x !== card);
+        c.trick.push({ player: action.player, card });
+        if (c.trick.length === n) {
+          const winner = trickWinner(c.trick, c.trumpSuit);
+          s.taken[idxOf(winner)]++;
+          c.lastTrick = { cards: c.trick, winner };
+          c.trick = [];
+          c.trickNo++;
+          c.leader = idxOf(winner);
+          if (c.trickNo >= d.handSize) s.phase = 'review';
+        }
+        return done();
+      }
+
       case 'endPlay': {
         if (s.phase !== 'play') return fail('fase-sbagliata');
-        if (!mayAct(d.dealer)) return fail('non-consentito'); // il mazziere (o host) chiude le giocate
+        if (cardsOn) return fail('automatico'); // con le carte il round finisce quando sono state giocate tutte
+        if (!mayLead(d.dealer)) return fail('non-consentito'); // il mazziere (o host) chiude le giocate
         s.phase = 'taken';
         return done();
       }
 
       // Mani prese: ognuno inserisce le sue, in qualsiasi ordine e modificabili.
       case 'setTaken': {
+        if (cardsOn) return fail('automatico');
         if (s.phase !== 'taken' && s.phase !== 'review') return fail('fase-sbagliata');
         const idx = idxOf(action.player);
         if (idx < 0) return fail('giocatore-sconosciuto');
@@ -240,7 +368,7 @@
 
       case 'applyRound': {
         if (s.phase !== 'review') return fail('fase-sbagliata');
-        if (!mayAct(d.dealer)) return fail('non-consentito'); // il mazziere (o host) applica i punteggi
+        if (!mayLead(d.dealer)) return fail('non-consentito'); // il mazziere (o host) applica i punteggi
         const changes = s.players.map((p, i) => {
           const delta = scoreFor(s.bets[i], s.taken[i], d.multiplier);
           p.score += delta;
@@ -253,6 +381,7 @@
         s.roundIndex++;
         s.bets = Array(n).fill(null);
         s.taken = Array(n).fill(null);
+        if (cardsOn) s.cards = emptyCards();
         s.phase = s.roundIndex >= s.rounds.length ? 'finished' : 'dealer';
         return done();
       }
@@ -272,6 +401,7 @@
         s.roundIndex = h.round - 1;
         s.bets = Array(n).fill(null);
         s.taken = Array(n).fill(null);
+        if (cardsOn) s.cards = emptyCards();
         s.phase = 'dealer';
         return done();
       }
@@ -426,6 +556,7 @@
       this.send = send;
       this.members = []; // { id, name, clientId|null }
       this.game = null;
+      this.cardsMode = false; // si gioca con le carte nell'app (un giocatore per telefono)
       this.firstDealer = null; // id del posto che fa il primo mazziere (null = l'ultimo della lista)
       this.deck = DECK_CARDS; // carte del mazzo (si riducono per provare con pochi round)
       this.peers = new Map(); // peerId -> clientId
@@ -456,6 +587,13 @@
       return m;
     }
 
+    // Modalita' carte possibile solo se ogni giocatore ha un telefono collegato tutto suo.
+    cardsOk() {
+      if (this.members.length < 2) return false;
+      if (!this.members.every((m) => m.clientId && this.isConnected(m.clientId))) return false;
+      return new Set(this.members.map((m) => m.clientId)).size === this.members.length;
+    }
+
     firstDealerId() {
       if (this.firstDealer && this.members.some((m) => m.id === this.firstDealer)) return this.firstDealer;
       return this.members.length ? this.members[this.members.length - 1].id : null;
@@ -477,9 +615,11 @@
         this.send(peerId, {
           t: 'sync',
           members,
-          game: this.game,
+          game: this.game && this.game.cards && this.game.cards.on ? redactGame(this.game, mine) : this.game,
           deck: this.game ? this.game.deck : this.deck,
           firstDealer: this.game ? null : this.firstDealerId(),
+          cardsMode: this.game ? !!(this.game.cards && this.game.cards.on) : this.cardsMode,
+          cardsOk: this.cardsOk(),
           you: mine[0] || null, // il primo posto (per chi ne ha uno solo)
           mine,
           isHost: this.isHost(peerId),
@@ -546,7 +686,10 @@
           const mine = this.seatsOf(clientId).map((m) => m.id);
           const actor = this.isHost(peerId) ? 'host' : mine.length ? mine : null;
           if (!actor) return err('non-hai-un-posto');
-          const r = reduce(this.game, msg.action, actor);
+          let action = msg.action;
+          if (action && action.type === 'startRound') action = { type: 'startRound', seed: Math.floor(Math.random() * 2147483647) };
+          else if (action && typeof action === 'object' && 'seed' in action) { action = { ...action }; delete action.seed; }
+          const r = reduce(this.game, action, actor, mine);
           if (!r.ok) return err(r.error);
           this.game = r.state;
           return this.syncAll();
@@ -614,7 +757,8 @@
         if (this.game) return err('partita-gia-iniziata');
         if (this.members.length < 2) return err('servono-almeno-2-giocatori');
         if (this.members.length > this.deck) return err('mazzo-troppo-piccolo');
-        this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name })), { deck: this.deck });
+        if (this.cardsMode && !this.cardsOk()) return err('una-persona-per-telefono');
+        this.game = createGame(this.members.map((m) => ({ id: m.id, name: m.name })), { deck: this.deck, cards: this.cardsMode });
         const fd = this.firstDealerId();
         if (fd !== this.members[this.members.length - 1].id) {
           const r = reduce(this.game, { type: 'setDealer', player: fd }, 'host');
@@ -627,6 +771,7 @@
         if (this.game) return err('partita-gia-iniziata');
         if (this.members.length < 2) return err('servono-almeno-2-giocatori');
         const scores = msg.scores || {};
+        if (this.cardsMode && !this.cardsOk()) return err('una-persona-per-telefono');
         try {
           this.game = createGameFromTotals(
             this.members.map((m) => {
@@ -634,7 +779,7 @@
               return { id: m.id, name: m.name, score: raw === undefined || raw === '' ? 0 : Number(raw) };
             }),
             Number(msg.lastRound === undefined || msg.lastRound === '' ? 0 : msg.lastRound),
-            { deck: this.deck }
+            { deck: this.deck, cards: this.cardsMode }
           );
         } catch (e) {
           return err(['round-non-valido', 'punteggio-non-valido'].includes(e.message) ? e.message : this.members.length > this.deck ? 'mazzo-troppo-piccolo' : 'file-non-valido');
@@ -664,6 +809,9 @@
           this.deck = dk;
           break;
         }
+        case 'cards':
+          this.cardsMode = !!msg.value;
+          break;
         case 'dealer':
           if (i < 0) return err('posto-sconosciuto');
           this.firstDealer = this.members[i].id;
@@ -717,6 +865,12 @@
 
   return {
     DECK_CARDS,
+    SUITS,
+    RANKS,
+    FULL_DECK,
+    legalCards,
+    trickWinner,
+    redactGame,
     buildRounds,
     roundsFor,
     scoreFor,

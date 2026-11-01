@@ -11,6 +11,12 @@
     'valore-non-valido': 'Numero non valido.',
     'solo-host': 'Solo chi ha creato la stanza può farlo.',
     'non-consentito': 'Non puoi farlo da questo telefono.',
+    'una-persona-per-telefono': 'Per giocare con le carte serve un telefono collegato per ogni giocatore, un giocatore a testa.',
+    'non-e-il-tuo-turno': 'Non è il tuo turno.',
+    'carta-non-in-mano': 'Quella carta non è nella tua mano.',
+    'devi-rispondere-al-seme': 'Devi giocare una carta del seme della mano, se ce l\'hai.',
+    'gia-iniziato': 'Sono già state giocate delle carte.',
+    'automatico': 'Con le carte le prese si contano da sole.',
     'fase-sbagliata': 'Il gioco è già andato avanti.',
     'non-hai-un-posto': 'Prima scegli il tuo nome.',
     'hai-gia-un-posto': 'Hai già un posto.',
@@ -317,13 +323,17 @@
           <div class="actions" style="margin-top:8px">${[40, 20, 12, 8].map((c) => `<button class="${v.deck === c ? 'primary' : 'secondary'}" data-act="deck" data-value="${c}" ${c < nPl ? 'disabled' : ''}>${c}</button>`).join('')}</div>
           <p class="note" style="margin:8px 0 0">${nPl >= 2 ? `${Core.roundsFor(nPl, v.deck).length} round` : 'Servono almeno 2 giocatori'}${v.deck !== 40 ? ' — <b>mazzo ridotto, per provare</b>' : ' — partita normale'}</p></div>`
       : v.deck !== 40 ? `<div class="banner">Mazzo ridotto per provare: ${v.deck} carte.</div>` : '';
+    const cardsBox = v.isHost
+      ? `<div class="sumBox"><div class="muted tiny">CARTE NELL'APP</div>
+          <div class="actions" style="margin-top:8px"><button class="${v.cardsMode ? 'primary' : 'secondary'}" data-act="cards" data-value="${v.cardsMode ? 'off' : 'on'}" ${!v.cardsOk && !v.cardsMode ? 'disabled' : ''}>${v.cardsMode ? '✓ Si gioca con le carte nell\'app' : 'Gioca con le carte nell\'app'}</button></div>
+          <p class="note" style="margin:8px 0 0">${v.cardsOk ? 'Le carte le distribuisce l\'app e le prese si contano da sole.' : 'Serve un telefono collegato per ogni giocatore, un giocatore a testa (niente persone aggiunte sullo stesso telefono).'}</p></div>` : '';
     const hostPart = v.isHost
-      ? `<div class="card">${deckRow}<p class="note">Metti i giocatori <b>nell'ordine di gioco</b> (usa ↑ ↓). Ad ogni round il mazziere cambia; prima di cominciare potrai anche sceglierlo.</p>
+      ? `<div class="card">${deckRow}${cardsBox}<p class="note">Metti i giocatori <b>nell'ordine di gioco</b> (usa ↑ ↓). Ad ogni round il mazziere cambia; prima di cominciare potrai anche sceglierlo.</p>
           <div class="actions"><button class="primary" data-act="start" ${v.members.length < 2 ? 'disabled' : ''}>Inizia partita (${v.members.length} giocatori)</button></div>
           <div class="actions"><button class="secondary" data-act="load">Carica partita salvata</button><button class="secondary" data-act="fromScoresOpen" ${v.members.length < 2 ? 'disabled' : ''}>Riprendi da punteggi</button></div>
           <div class="actions"><button class="danger ${app.armed === 'close' ? 'armed' : ''}" data-act="close">${app.armed === 'close' ? 'Tocca ancora per chiudere' : 'Chiudi stanza'}</button></div></div>`
       : `<div class="card"><p class="note">In attesa che chi ha creato la stanza inizi la partita…</p><div class="actions"><button class="secondary" data-act="leave">Esci</button></div></div>`;
-    return `${claimBanner(v)}${v.isHost ? '' : deckRow}${v.isHost ? inviteCard() : ''}<div class="card"><h2>Stanza di ${esc(hostName(v))}</h2><div class="list">${rows}</div></div>${mine.length ? addBox : ''}${hostPart}`;
+    return `${claimBanner(v)}${v.isHost ? '' : deckRow}${!v.isHost && v.cardsMode ? '<div class="banner">Si gioca con le carte nell\'app: ognuno dal suo telefono.</div>' : ''}${v.isHost ? inviteCard() : ''}<div class="card"><h2>Stanza di ${esc(hostName(v))}</h2><div class="list">${rows}</div></div>${mine.length ? addBox : ''}${hostPart}`;
   }
 
   // Modulo "riprendi da punteggi": ultimo round finito + totale di ogni giocatore (nell'ordine della lobby).
@@ -366,6 +376,64 @@
 
   const nm = (g, i) => esc(g.players[i].name);
 
+  /* ---- carte ---- */
+  const SUIT_SYM = { d: '♦', c: '♥', s: '♠', b: '♣' };
+  const SUIT_NAME = { d: 'denari', c: 'coppe', s: 'spade', b: 'bastoni' };
+  const RANK_SHORT = { A: 'A', R: 'Re', Q: 'Ca', F: 'Fa' };
+  const RANK_NAME = { A: 'Asso', 3: 'Tre', R: 'Re', Q: 'Cavallo', F: 'Fante', 7: 'Sette', 6: 'Sei', 5: 'Cinque', 4: 'Quattro', 2: 'Due' };
+  const cardName = (c) => `${RANK_NAME[c.slice(1)]} di ${SUIT_NAME[c[0]]}`;
+  const cardFace = (c) => `<span class="pcard s-${c[0]}" title="${cardName(c)}"><b>${RANK_SHORT[c[1]] || c[1]}</b><i>${SUIT_SYM[c[0]]}</i></span>`;
+  const sortHand = (hand) => hand.slice().sort((a, b) => Core.SUITS.indexOf(a[0]) - Core.SUITS.indexOf(b[0]) || Core.RANKS.indexOf(b[1]) - Core.RANKS.indexOf(a[1]));
+
+  function trumpBox(g) {
+    const c = g.cards;
+    return c.trumpCard
+      ? `<div class="sumBox">Briscola: ${cardFace(c.trumpCard)} <b>${cardName(c.trumpCard)}</b></div>`
+      : '<div class="sumBox"><b>Nessuna briscola.</b> In ogni mano vale come briscola il seme della prima carta giocata.</div>';
+  }
+
+  // La mia mano. Le carte giocabili sono cliccabili solo quando e' il mio turno.
+  function myHand(v, g, legal, myTurn) {
+    const me = mineOf(v)[0];
+    if (g.cards.blind) {
+      // ultimo round: si vedono le carte degli altri, non la propria
+      const others = g.players.filter((p) => p.id !== me && g.cards.hands[p.id] && g.cards.hands[p.id].length)
+        .map((p) => `<div class="tcard"><div class="muted tiny">${esc(p.name)}</div>${g.cards.hands[p.id].map(cardFace).join('')}</div>`).join('');
+      const play = myTurn && g.cards.handCounts[me] ? `<div class="actions"><button class="primary" data-act="playCard" data-player="${me}">Gioca la tua carta</button></div>` : '';
+      return `<div class="sumBox"><div class="muted tiny">ULTIMO ROUND, A OCCHI CHIUSI: vedi le carte degli altri, non la tua</div><div class="trick">${others}</div>${play}</div>`;
+    }
+    const hand = me && g.cards.hands[me] ? sortHand(g.cards.hands[me]) : [];
+    if (!hand.length) return '';
+    const btns = hand.map((c) => legal
+      ? `<button class="pcard s-${c[0]}" data-act="playCard" data-player="${me}" data-card="${c}" title="${cardName(c)}" ${legal.includes(c) ? '' : 'disabled'}><b>${RANK_SHORT[c[1]] || c[1]}</b><i>${SUIT_SYM[c[0]]}</i></button>`
+      : cardFace(c)).join('');
+    return `<div class="sumBox"><div class="muted tiny">LE TUE CARTE</div><div class="handRow">${btns}</div></div>`;
+  }
+
+  function cardsPlayCard(v, g, d) {
+    const c = g.cards;
+    const me = mineOf(v)[0];
+    const turnId = g.players[d.turn].id;
+    const myTurn = !!me && me === turnId;
+    const legal = myTurn ? Core.legalCards(c.trick, c.hands[me] || []) : [];
+    const rows = d.order.map((idx) => `<div class="item ${canAct(g.players[idx].id) ? 'me' : ''} ${g.players[idx].id === turnId ? 'sel' : ''}">
+        <span>${esc(g.players[idx].name)}${idx === d.dealer ? ' <span class="muted tiny">mazziere</span>' : ''}</span>
+        <span><b>${g.taken[idx]}</b> <span class="muted tiny">prese su ${g.bets[idx]} chiamate</span></span></div>`).join('');
+    const nameOf = (id) => { const p = g.players.find((x) => x.id === id); return p ? esc(p.name) : '?'; };
+    const table = c.trick.length
+      ? `<div class="trick">${c.trick.map((t) => `<div class="tcard"><div class="muted tiny">${nameOf(t.player)}</div>${cardFace(t.card)}</div>`).join('')}</div>`
+      : '<p class="note">Nessuna carta sul tavolo: apre chi tocca.</p>';
+    const last = c.lastTrick
+      ? `<div class="sumBox"><div class="muted tiny">ULTIMA PRESA — la prende ${nameOf(c.lastTrick.winner)}</div><div class="trick">${c.lastTrick.cards.map((t) => `<div class="tcard"><div class="muted tiny">${nameOf(t.player)}</div>${cardFace(t.card)}</div>`).join('')}</div></div>` : '';
+    const seated = v.isHost || !!me;
+    const back = seated && !c.trick.length && !c.trickNo ? '<div class="actions"><button class="secondary" data-act="undoBet">Cambia le chiamate</button></div>' : '';
+    const turnLine = myTurn
+      ? `<div class="banner">Tocca a te${c.trick.length ? `: rispondi al seme (${SUIT_NAME[c.trick[0].card[0]]}) se ce l'hai` : ': apri tu la mano'}.</div>`
+      : `<p class="note">Tocca a <b>${nameOf(turnId)}</b>.</p>`;
+    return `<div class="card"><div class="stepTitle">Presa ${c.trickNo + 1} di ${d.handSize}</div>${trumpBox(g)}${turnLine}${table}
+      <div class="list">${rows}</div></div>${last}${myHand(v, g, legal, myTurn)}${back}`;
+  }
+
   function playTab(v, g) {
     const finished = g.phase === 'finished';
     const d = Core.derive(g);
@@ -401,6 +469,7 @@
         return bettingCard(v, g, d);
 
       case 'play': {
+        if (g.cards && g.cards.on) return cardsPlayCard(v, g, d);
         const order = d.order.map((idx) => `<div class="item ${canAct(g.players[idx].id) ? 'me' : ''}"><span>${esc(g.players[idx].name)}${idx === d.dealer ? ' <span class="muted tiny">mazziere</span>' : ''}</span><strong>${g.bets[idx]}</strong></div>`).join('');
         const seated = v.isHost || mineOf(v).length > 0;
         const back = seated ? '<button class="secondary" data-act="undoBet">Cambia le chiamate</button>' : '';
@@ -449,7 +518,8 @@
       : !d.dealerReady ? `<br><span class="tiny">Il mazziere (${esc(dealerP.name)}) sceglie per ultimo, quando hanno scelto gli altri.</span>` : '';
     const sumInfo = `<div class="sumBox">Somma puntate: <b class="${d.sumBets === d.handSize ? 'sumBad' : 'sumGood'}">${d.sumBets}</b> / ${d.handSize}${warn}</div>`;
     const spect = mineOf(v).length || v.isHost ? '' : '<p class="note">Stai guardando: aspetta che i giocatori scelgano.</p>';
-    return `<div class="card"><div class="stepTitle">Chiamate</div>
+    const cardsPart = g.cards && g.cards.on ? `${trumpBox(g)}${myHand(v, g, null, false)}` : '';
+    return `${cardsPart}<div class="card"><div class="stepTitle">Chiamate</div>
       <p class="stepSub">Ognuno sceglie la sua, in qualsiasi ordine. Si va avanti quando hanno scelto tutti (${chosen}/${n}). Per cambiare, tocca un altro numero.</p>
       <div class="progress"><div style="width:${Math.max(6, (chosen / n) * 100)}%"></div></div>
       <div class="list">${rows}</div>${sumInfo}${spect}</div>`;
@@ -468,7 +538,7 @@
   function takenCard(v, g, d) {
     const review = g.phase === 'review';
     const rows = playerRows(v, g, d, {
-      kind: 'taken', values: g.taken, canEdit: () => true,
+      kind: 'taken', values: g.taken, canEdit: () => !(g.cards && g.cards.on),
       extra: (idx, t) => {
         const delta = review ? Core.scoreFor(g.bets[idx], t, d.multiplier) : null;
         const cls = delta === null ? '' : delta > 0 ? 'deltaPos' : delta < 0 ? 'deltaNeg' : 'deltaZero';
@@ -481,7 +551,7 @@
       ${all && !ok ? '<br><span class="tiny">La somma non torna: controllate i numeri e correggete.</span>' : ''}</div>`;
     const dc = dealerControl(v, g, d);
     return `${review ? dc.warn : ''}<div class="card"><div class="stepTitle">${review ? 'Controlla il round' : 'Prese'}</div>
-      <p class="stepSub">${review ? 'Se tutto è giusto, il mazziere applica i punteggi. Per correggere tocca un altro numero.' : 'Ognuno inserisce le sue, in qualsiasi ordine.'}</p>
+      <p class="stepSub">${review ? (g.cards && g.cards.on ? 'Le prese sono state contate in automatico. Il mazziere applica i punteggi.' : 'Se tutto è giusto, il mazziere applica i punteggi. Per correggere tocca un altro numero.') : 'Ognuno inserisce le sue, in qualsiasi ordine.'}</p>
       <div class="list">${rows}</div>${sumBox}
       ${review ? `<div class="actions">${dc.can ? '<button class="primary" data-act="apply">Applica punteggi</button>' : `<p class="note">Il mazziere (${esc(dc.dp.name)}) applica i punteggi.</p>`}</div>` : ''}</div>`;
   }
@@ -557,6 +627,8 @@
       if (!saveName()) return;
       startScanning();
     },
+    cards(d) { roomCmd({ t: 'lobby', op: 'cards', value: d.value === 'on' }); },
+    playCard(d) { act({ type: 'playCard', player: d.player, card: d.card }); },
     debug() { app.debug = !app.debug; render(); },
     nextLink() { app.linkIdx = (app.linkIdx || 0) + 1; render(); },
     copyLink(d) {
